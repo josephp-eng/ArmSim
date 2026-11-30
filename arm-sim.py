@@ -9,41 +9,132 @@ class ArmApp:
     """
     TK window embeds ArmView and controls for the Arm simulation
     """
-    def __init__(self):
+    # For build_controls I had to use Claude to help because my vision for the sliders was pretty complex
+    def __init__(self, arm):
         self.arm = arm
         self.view = ArmView(arm)
-        self.root = tk.TK
+        self.root = tk.Tk()
+        self.root.title("ArmSim")
+        self.build_canvas(self.root)
+        self.build_controls(self.root)
 
-        def build_canvas(self, parent):
-            """
-            Wrap self.view.fig in FigureCanvasTkAgg
-            """
-            self.root.title("ArmSim")
-            canvas = FigureCanvasTkAgg(self.view, master=self.root)
-            canvas.draw()
-            canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+    def build_canvas(self, parent):
+        """
+        Wrap self.view.fig in FigureCanvasTkAgg
+        """
+        self.canvas = FigureCanvasTkAgg(self.view.fig, master=parent)
+        self.canvas.draw()
+        self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
-        def build_controls(self, parent):
-            """
-            Create one tk.Scale per link ordered in a list
-            """
+    def build_controls(self, parent):
+        """
+        Create one tk.Scale row per link ordered in a list with angle and length sliders
+        """
+        self.controls_frame = tk.Frame(master=parent)
+        self.controls_frame.pack(side=tk.BOTTOM,fill=tk.X)
+        self.angle_sliders = []
+        self.length_sliders = []
 
-        def on_slider(self, value):
-            """
-            Read every slider, set angles, redraw
-            """
+        for i, link in enumerate(self.arm.links):
+            # column 0: name
+            tk.Label(self.controls_frame,text=f"Link {i+1}").grid(row=i, column=0, padx=5)
 
-        def run(self):
-            """
-            Start main loop
-            """
+            # column 1: angle (degrees externally, radians internally)
+            angle = tk.Scale(
+                self.controls_frame,
+                from_=-180.0,
+                to=180.0,
+                resolution=1,
+                orient=tk.HORIZONTAL,
+                label="angle (deg)",
+                command=self.update_plot
+            )
+            angle.set(np.degrees(link.angle))
+            angle.grid(row=i, column=1, padx=5)
+            self.angle_sliders.append(angle)
 
+            # column 2: length
+            length = tk.Scale(
+                self.controls_frame,
+                from_=0.1,
+                to=3.0,
+                resolution=0.1,
+                orient=tk.HORIZONTAL,
+                label="length",
+                command=self.update_plot
+            )
+            length.set(link.length)
+            length.grid(row=i, column=2, padx=5)
+            self.length_sliders.append(length)
+
+    def update_plot(self, _):
+        """
+        Read every slider, set angles and lengths, redraw
+        """
+        angle_list = []
+        length_list = []
+        # grab every angle from all angle sliders
+        for angle_slider in self.angle_sliders:
+            angle_value = angle_slider.get()
+            angle_list.append(angle_value)
+        # convert angle list to radians
+        angle_list = np.radians(angle_list)
+        # grab every length from all length sliders
+        for length_slider in self.length_sliders:
+            length_value = length_slider.get()
+            length_list.append(length_value)
+
+        # set lists
+        self.arm.set_angles(angle_list)
+        self.arm.set_lengths(length_list)
+        self.view.setup_axes()
+        self.view.update()
+        self.canvas.draw_idle()
+
+    def run(self):
+        """
+        Start main loop
+        """
+        self.root.mainloop()
+
+class ArmView:
+    """
+    Handles the drawing an Arm on Matplotlib figure
+    """
+    def __init__(self,arm):
+        self.arm = arm
+        self.fig = Figure()
+        self.ax = self.fig.add_subplot()
+        self.line = self.ax.plot([], [], 'o-')[0]
+        self.setup_axes()
+        self.update()
+
+    def setup_axes(self):
+        """
+        Fix figure axes limits from arm reach and enable aspect, grid, labels
+        Prevents the arm from rescaling the figure each time pose moves
+        """
+        r = self.arm.reach() * 1.2      # work out figure view from reach plus margin of 20%
+        self.ax.set_xlim(-r,r)          # set x limits range from -r to r
+        self.ax.set_ylim(-r,r)          # set y limits range from -r to r
+        self.ax.set_aspect('equal')     # equal unit grid lengths
+        self.ax.grid(True)              # show grid
+        self.ax.set_title('Arm View')
+
+    def update(self):
+        """
+        Read arm joint positions and update new data into figure
+        """
+        pts = self.arm.joint_positions()    # array (N+1, 2) for links
+        xs = pts[:,0]
+        ys = pts[:,1]
+        self.line.set_data(xs, ys)     # redraw Arm with Line2D each pose update
 
 class Link:
     """
     A link and the link's revolute joint at its start
     """
-    def __init__(self,length,angle=0.0):
+    def __init__(self,length=1.0,angle=0.0):
         self.length = length    # distance from joint N to N+1
         self.angle = angle      # radian angle relative to previous link
 
@@ -65,8 +156,6 @@ class Link:
                       [0, 0, 1]])
         return T
 
-
-
 class Arm:
     """
     A planar chain of Links connected one after another's joints
@@ -81,7 +170,7 @@ class Arm:
         Sets each link angle to a new angle from a list of angles from the base angle out to the end effector angle
         """
         if len(angles) != len(self.links):
-            raise ValueError(f"Mismatched Quantity of Angles For Number of Links. {len(angles)} =/= {len(self.links)}")
+            raise ValueError(f"Mismatched Quantity of Angles For Number of Links. {len(angles)} =/= {len(self.links)}.")
 
         for link, in_angle in zip(self.links, angles):
             link.angle = in_angle
@@ -92,6 +181,15 @@ class Arm:
         """
         return [link.angle for link in self.links]
 
+    def set_lengths(self, lengths):
+        """
+        Sets each link length to a new length from a list of lengths from the first link to the last
+        """
+        if len(lengths) != len(self.links):
+            raise ValueError(f"Mismatched Quantity of Lengths For Number of Links. {len(lengths)} =/= {len(self.links)}.")
+
+        for link, in_length in zip(self.links, lengths):
+            link.length = in_length
 
     def joint_transforms(self):
         """
@@ -131,40 +229,6 @@ class Arm:
         Returns the maximum reach length of a robot arm by summing each link's length
         """
         return sum(link.length for link in self.links)
-        
-class ArmView:
-    """
-    Handles the drawing an Arm on Matplotlib figure
-    """
-    def __init__(self,arm):
-        self.arm = arm
-        self.fig = Figure()
-        self.ax = self.fig.add_subplot()
-        self.line = self.ax.plot([], [], 'o-')[0]
-        self.setup_axes()
-        self.update()
-
-    def setup_axes(self):
-        """
-        Fix figure axes limits from arm reach and enable aspect, grid, labels
-        Prevents the arm from rescaling the figure each time pose moves
-        """
-        r = self.arm.reach() * 1.2      # work out figure view from reach plus margin of 20%
-        self.ax.set_xlim(-r,r)          # set x limits range from -r to r
-        self.ax.set_ylim(-r,r)          # set y limits range from -r to r
-        self.ax.set_aspect('equal')     # equal unit grid lengths
-        self.ax.grid(True)              # show grid
-        self.ax.set_title('Arm View')
-
-    def update(self):
-        """
-        Read arm joint positions and update new data into figure
-        """
-        pts = self.arm.joint_positions()    # array (N+1, 2) for links
-        xs = pts[:,0]
-        ys = pts[:,1]
-        self.line.set_data(xs, ys)     # redraw Arm with Line2D each pose update
-
 
 if __name__ == '__main__':
     np.set_printoptions(suppress=True)
