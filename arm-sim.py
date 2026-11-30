@@ -231,19 +231,8 @@ class Arm:
         return sum(link.length for link in self.links)
 
 if __name__ == '__main__':
-    np.set_printoptions(suppress=True)
-
-    # model
     arm = Arm([Link(1), Link(1)])
     arm.set_angles([np.radians(45), np.radians(45)])
 
-    # quick sanity prints
-    print("angles:", arm.get_angles())
-    print("positions:\n", arm.joint_positions())
-    print("tip:", arm.end_effector())
-    print("reach:", arm.reach())
-
-    # view
-    view = ArmView(arm)
-    view.fig.savefig("test.png")
-    print("saved test.png")
+    app = ArmApp(arm)
+    app.run()
