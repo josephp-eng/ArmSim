@@ -36,8 +36,8 @@ class Link:
         s = np.sin(self.angle)
         # 3x3 DH matrix (alpha = 0, d = 0)
         T = np.array([[c, -s, self.length * c],
-                              [s, c, self.length * s],
-                              [0, 0, 1]])
+                      [s, c, self.length * s],
+                      [0, 0, 1]])
         return T
 
 
@@ -52,9 +52,21 @@ class Arm:
         self.base = base        # where joint 0 is
 
     def set_angles(self, angles):
-        pass
+        """
+        Sets each link angle to a new angle from a list of angles from the base angle out to the end effector angle
+        """
+        if len(angles) != len(self.links):
+            raise ValueError(f"Mismatched Quantity of Angles For Number of Links. {len(angles)} =/= {len(self.links)}")
+
+        for link, in_angle in zip(self.links, angles):
+            link.angle = in_angle
+
     def get_angles(self):
-        pass
+        """
+        Returns every link's angle (internally radians) as one list or array
+        """
+        return [link.angle for link in self.links]
+
 
     def joint_transforms(self):
         """
@@ -84,10 +96,32 @@ class Arm:
         return positions
     
     def end_effector(self):
-        pass
+        """
+        Returns the last joint position from the list of joint_positions with negative indexing
+        """
+        return self.joint_positions()[-1]
+    
     def reach(self):
-        pass
+        """
+        Returns the maximum reach length of a robot arm by summing each link's length
+        """
+        return sum(link.length for link in self.links)
         
+class ArmView:
+    """
+    Handles the drawing an Arm on Matplotlib figure
+    """
+    def __init__(self,arm):
+        self.arm = arm
+        self.fig = Figure()
+        self.ax = Figure.add_subplot()
+        self.line = self.ax.plot([], [], 'o-')[0]
+        
+    def setup_axes(self):
+        pass
+    def update(self):
+        pass
+
 
 if __name__ == '__main__':
     np.set_printoptions(suppress=True)
