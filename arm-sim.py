@@ -5,7 +5,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.animation import FuncAnimation
 
-class Arm_App:
+class ArmApp:
 
     def __init__(self):
         self.fig = None
@@ -114,26 +114,47 @@ class ArmView:
     def __init__(self,arm):
         self.arm = arm
         self.fig = Figure()
-        self.ax = Figure.add_subplot()
+        self.ax = self.fig.add_subplot()
         self.line = self.ax.plot([], [], 'o-')[0]
-        
+        self.setup_axes()
+        self.update()
+
     def setup_axes(self):
-        pass
+        """
+        Fix figure axes limits from arm reach and enable aspect, grid, labels
+        Prevents the arm from rescaling the figure each time pose moves
+        """
+        r = self.arm.reach() * 1.2      # work out figure view from reach plus margin of 20%
+        self.ax.set_xlim(-r,r)          # set x limits range from -r to r
+        self.ax.set_ylim(-r,r)          # set y limits range from -r to r
+        self.ax.set_aspect('equal')     # equal unit grid lengths
+        self.ax.grid(True)              # show grid
+        self.ax.set_title('Arm View')
+
     def update(self):
-        pass
+        """
+        Read arm joint positions and update new data into figure
+        """
+        pts = self.arm.joint_positions()    # array (N+1, 2) for links
+        xs = pts[:,0]
+        ys = pts[:,1]
+        self.line.set_data(xs, ys)     # redraw Arm with Line2D each pose update
 
 
 if __name__ == '__main__':
     np.set_printoptions(suppress=True)
-    link1 = Link(1, np.radians(90))
-    link2 = Link(1)
-    arm = Arm([link1, link2])
-    frames = arm.joint_transforms()
-    positions = arm.joint_positions()
-    for i, T in enumerate(frames):
-        print("frame", i)
-        print(T)
 
-    print("number of links:", len(arm.links))
-    print(positions)
-    #simulation = Arm_App()
+    # model
+    arm = Arm([Link(1), Link(1)])
+    arm.set_angles([np.radians(45), np.radians(45)])
+
+    # quick sanity prints
+    print("angles:", arm.get_angles())
+    print("positions:\n", arm.joint_positions())
+    print("tip:", arm.end_effector())
+    print("reach:", arm.reach())
+
+    # view
+    view = ArmView(arm)
+    view.fig.savefig("test.png")
+    print("saved test.png")
