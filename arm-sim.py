@@ -6,12 +6,37 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 from matplotlib.animation import FuncAnimation
 
 class ArmApp:
-
+    """
+    TK window embeds ArmView and controls for the Arm simulation
+    """
     def __init__(self):
-        self.fig = None
-        self.main_window = tk.Tk()
+        self.arm = arm
+        self.view = ArmView(arm)
+        self.root = tk.TK
 
-        tk.mainloop()
+        def build_canvas(self, parent):
+            """
+            Wrap self.view.fig in FigureCanvasTkAgg
+            """
+            self.root.title("ArmSim")
+            canvas = FigureCanvasTkAgg(self.view, master=self.root)
+            canvas.draw()
+            canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        def build_controls(self, parent):
+            """
+            Create one tk.Scale per link ordered in a list
+            """
+
+        def on_slider(self, value):
+            """
+            Read every slider, set angles, redraw
+            """
+
+        def run(self):
+            """
+            Start main loop
+            """
 
 
 class Link:
