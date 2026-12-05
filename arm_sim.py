@@ -191,6 +191,12 @@ class Arm:
         for link, in_length in zip(self.links, lengths):
             link.length = in_length
 
+    def get_lengths(self):
+        """
+        Return each link length in a list
+        """
+        return [link.length for link in self.links]
+
     def joint_transforms(self):
         """
         The cumulation of transformations starting from the base outward each joint
@@ -228,7 +234,64 @@ class Arm:
         """
         Returns the maximum reach length of a robot arm by summing each link's length
         """
-        return sum(link.length for link in self.links)
+        return sum(self.get_lengths())
+
+    def min_reach(self):
+        """
+        Returns the minimum reach length for two or more links
+        For a 2 link arm, if link 2 is longer than link 1 then it will never be able to reach the base origin
+        """
+        shortest = 0
+        largest_link_len = max(self.get_lengths())
+        fold = self.reach() - largest_link_len
+        if fold < largest_link_len:
+            shortest = largest_link_len - fold
+
+        return shortest
+
+class TwoLinkIK:
+    """
+    Inverse Kinematics Solver
+    Solve arm configuration for a target destination of a 2-link arm in ArmApp
+    """
+    def __init__(self,elbow_choice=+1):
+        self.elbow_choice = elbow_choice
+
+    def solve(self, arm, target):
+        """
+        Solve inverse kinematics for a 2 link arm, default +1 elbow
+        """
+        if len(arm.links) != 2:
+            raise ValueError(f"Arm does not have exactly 2 links, got {len(arm.links)}")
+        
+        l1, l2 = arm.get_lengths()
+        x, y = target
+        d_sq = x**2 + y**2                            # squared distance to target
+
+        cos_t2 = (d_sq - l1**2 - l2**2)/(2*l1*l2)     # law of cosines
+        tol = 1e-9
+        # check if target is too far or too close to reach within tol for floating point math
+        if cos_t2 > 1 + tol or cos_t2 < -1 - tol:
+            return None
+
+        # clamp to [-1, 1] for np.acos and protect against floating point drift
+        cos_t2 = np.clip(cos_t2, -1.0, 1.0)
+        t2 = self.elbow_choice * np.acos(cos_t2)      # theta 2 of link 2 relative to link 1, default elbow down
+        sin_t2 = np.sin(t2)
+
+        # find shoulder angle t1 from the angle to target plus or minus angle alpha caused by elbow
+        phi = np.atan2(y, x)                                # angle ray from shoulder to target
+        alpha = np.atan2(l2*sin_t2, l1 + l2*cos_t2)         # interior angle between ray to target and link 1
+        t1 = phi - alpha                                    # shoulder angle
+
+        return [t1, t2]
+
+
+        
+
+
+
+        
 
 if __name__ == '__main__':
     arm = Arm([Link(1), Link(1)])
