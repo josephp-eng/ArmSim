@@ -15,6 +15,7 @@ class ArmApp:
         self.arm = arm
         self.view = ArmView(arm)
         self.solver = IKSolver()
+        self.ghost_solver = IKSolver(elbow_choice=-1)   # elbow position, opposite current 2-link IK elbow
         self.last_target = None
         self.root = tk.Tk()
         self.root.title("ArmSim")
@@ -73,8 +74,15 @@ class ArmApp:
             length.grid(row=i, column=2, padx=5)
             self.length_sliders.append(length)
 
-            if len(self.arm.links) == 2:
-                self.elbow_var = tk.BooleanVar(value=False)
+        if len(self.arm.links) == 2:
+            self.elbow_var = tk.BooleanVar(value=False)
+            elbow_box = tk.Checkbutton(
+                self.controls_frame,
+                text="Flip elbow",
+                variable=self.elbow_var,
+                command=self.on_elbow_toggle
+            )
+            elbow_box.grid(row=len(self.arm.links), column=0, columnspan=3, sticky="w", padx=5)
 
     def on_click(self, event):
         """
@@ -93,6 +101,21 @@ class ArmApp:
         After clicking, dragging a length slider keeps the end effector on the marker
         """
         self.update_plot(_)
+        if self.last_target is not None:
+            self.solve_and_apply(self.last_target)
+
+    def on_elbow_toggle(self):
+        """
+        Checkbox clicked: flip the elbow solution and resolve the last target
+        """
+        if self.elbow_var.get():
+            elbow = -1
+        else:
+            elbow = +1
+
+        self.solver.elbow_choice = elbow
+        self.ghost_solver.elbow_choice = -elbow
+
         if self.last_target is not None:
             self.solve_and_apply(self.last_target)
 
