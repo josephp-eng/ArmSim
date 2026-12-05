@@ -4,6 +4,7 @@ import tkinter as tk
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.animation import FuncAnimation
+from matplotlib.patches import Circle
 
 class ArmApp:
     """
@@ -52,6 +53,7 @@ class ArmApp:
                 label="angle (deg)",
                 command=self.update_plot
             )
+
             angle.set(np.degrees(link.angle))
             angle.grid(row=i, column=1, padx=5)
             self.angle_sliders.append(angle)
@@ -64,15 +66,19 @@ class ArmApp:
                 resolution=0.1,
                 orient=tk.HORIZONTAL,
                 label="length",
-                command=self.update_plot
+                command=self.on_length_change
             )
+
             length.set(link.length)
             length.grid(row=i, column=2, padx=5)
             self.length_sliders.append(length)
 
+            if len(self.arm.links) == 2:
+                self.elbow_var = tk.BooleanVar(value=False)
+
     def on_click(self, event):
         """
-        Mouse click on the plot: store and show the target
+        Mouse click on the plot: store target and pass to solve_and_apply
         """
         # clicked outside the plot area
         if event.inaxes != self.view.ax:
@@ -80,7 +86,20 @@ class ArmApp:
 
         target = (float(event.xdata), float(event.ydata))
         self.last_target = target
+        self.solve_and_apply(target)
 
+    def on_length_change(self, _):
+        """
+        After clicking, dragging a length slider keeps the end effector on the marker
+        """
+        self.update_plot(_)
+        if self.last_target is not None:
+            self.solve_and_apply(self.last_target)
+
+    def solve_and_apply(self, target):
+        """
+        Solve target and update angle sliders
+        """
         angles = self.solver.solve(self.arm, target)
         
         if angles is None:
@@ -137,6 +156,8 @@ class ArmView:
         self.ax = self.fig.add_subplot()
         self.line = self.ax.plot([], [], 'o-')[0]
         self.target_marker = self.ax.plot([], [], 'rx', markersize=10)[0]
+        self.outer_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.reach(), fill=False, edgecolor='lightgray', linestyle='--'))
+        self.inner_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.min_reach(), fill=False, edgecolor='lightgray', linestyle='--'))
         self.setup_axes()
         self.update()
 
@@ -172,6 +193,8 @@ class ArmView:
         xs = pts[:,0]
         ys = pts[:,1]
         self.line.set_data(xs, ys)     # redraw Arm with Line2D each pose update
+        self.outer_reach.set_radius(self.arm.reach())
+        self.inner_reach.set_radius(self.arm.min_reach())
 
 class Link:
     """
