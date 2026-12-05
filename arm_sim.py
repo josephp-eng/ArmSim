@@ -10,13 +10,15 @@ class ArmApp:
     """
     TK window embeds ArmView and controls for the Arm simulation
     """
-    # For build_controls I had to use Claude to help because my vision for the sliders was pretty complex
+    # Made with support from Claude for building the GUI elements
     def __init__(self, arm):
         self.arm = arm
         self.view = ArmView(arm)
         self.solver = IKSolver()
         self.ghost_solver = IKSolver(elbow_choice=-1)   # elbow position, opposite current 2-link IK elbow
         self.last_target = None
+        self.start_target = None
+        self.end_target = None
         self.root = tk.Tk()
         self.root.title("ArmSim")
         self.build_canvas(self.root)
@@ -92,9 +94,12 @@ class ArmApp:
             )
             ghost_box.grid(row=len(self.arm.links), column=1, columnspan=1, sticky="w", padx=5)
 
+        clear_button = tk.Button(self.controls_frame, text="Clear points", command=self.on_clear)
+        clear_button.grid(row=len(self.arm.links), column=2, padx=5, pady=5)
+
     def on_click(self, event):
         """
-        Mouse click on the plot: store target and pass to solve_and_apply
+        Mouse click on the plot: store target and pass to solve_and_apply, on success shift move end point to start point
         """
         # clicked outside the plot area
         if event.inaxes != self.view.ax:
@@ -102,7 +107,25 @@ class ArmApp:
 
         target = (float(event.xdata), float(event.ydata))
         self.last_target = target
-        self.solve_and_apply(target)
+        reachable = self.solve_and_apply(target)
+
+        if reachable:
+            self.start_target = self.end_target
+            self.end_target = target
+
+            self.view.set_start(self.start_target)  
+            self.view.set_path(self.start_target, self.end_target)
+            self.canvas.draw_idle()
+
+    def on_clear(self):
+        """
+        Clear button: forget all points and hide their markers
+        """
+        self.last_target = None
+        self.start_target = None
+        self.end_target = None
+        self.view.clear_points()
+        self.canvas.draw_idle()
 
     def on_length_change(self, _):
         """
@@ -136,7 +159,7 @@ class ArmApp:
 
     def solve_and_apply(self, target):
         """
-        Solve target and update angle sliders
+        Solve target and update angle sliders, report whether or not it was successful
         """
         angles = self.solver.solve(self.arm, target)
         
@@ -145,7 +168,7 @@ class ArmApp:
             self.view.set_target(target,reachable=False)
             self.view.set_ghost(None)
             self.canvas.draw_idle()
-            return
+            return False
 
         self.view.set_target(target,reachable=True)
         if len(self.arm.links) == 2 and self.ghost_var.get():
@@ -160,6 +183,7 @@ class ArmApp:
             slider.set(deg)
 
         self.canvas.draw_idle()
+        return True
         
     def update_plot(self, _):
         """
@@ -202,8 +226,10 @@ class ArmView:
         self.line = self.ax.plot([], [], 'o-')[0]
         self.ghost = self.ax.plot([], [], 'C0o-', alpha=0.3)[0]
         self.target_marker = self.ax.plot([], [], 'rx', markersize=10)[0]
+        self.start_marker = self.ax.plot([], [], 'ko', markerfacecolor='none', markersize=10)[0]
         self.outer_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.reach(), fill=False, edgecolor='lightgray', linestyle='--'))
         self.inner_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.min_reach(), fill=False, edgecolor='lightgray', linestyle='--'))
+        self.path_line = self.ax.plot([], [], ':', color='gray')[0]
         self.setup_axes()
         self.update()
 
@@ -240,6 +266,34 @@ class ArmView:
             xs = points[:,0]
             ys = points[:,1]
             self.ghost.set_data(xs,ys)
+
+    def set_start(self, point):
+        """
+        Set start point to sweep IK from
+        """
+        if point is None:
+            self.start_marker.set_data([],[])
+        else:
+            x, y = point
+            self.start_marker.set_data([x],[y])
+
+    def set_path(self, start, end):
+        """
+        Dotted line from start to end, or hide it if either point is missing
+        """
+        if start is None or end is None:
+            self.path_line.set_data([], [])
+        else:
+            self.path_line.set_data([start[0], end[0]], [start[1], end[1]])
+
+    def clear_points(self):
+        """
+        Hide the target, start marker, path line and ghost
+        """
+        self.target_marker.set_data([], [])
+        self.set_start(None)
+        self.set_path(None, None)
+        self.set_ghost(None)
         
     def update(self):
         """
