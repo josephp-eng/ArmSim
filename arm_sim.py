@@ -13,6 +13,8 @@ class ArmApp:
     def __init__(self, arm):
         self.arm = arm
         self.view = ArmView(arm)
+        self.solver = IKSolver()
+        self.last_target = None
         self.root = tk.Tk()
         self.root.title("ArmSim")
         self.build_canvas(self.root)
@@ -25,6 +27,7 @@ class ArmApp:
         self.canvas = FigureCanvasTkAgg(self.view.fig, master=parent)
         self.canvas.draw()
         self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.canvas.mpl_connect('button_press_event', self.on_click)
 
     def build_controls(self, parent):
         """
@@ -44,7 +47,7 @@ class ArmApp:
                 self.controls_frame,
                 from_=-180.0,
                 to=180.0,
-                resolution=1,
+                resolution=0.1,
                 orient=tk.HORIZONTAL,
                 label="angle (deg)",
                 command=self.update_plot
@@ -67,6 +70,33 @@ class ArmApp:
             length.grid(row=i, column=2, padx=5)
             self.length_sliders.append(length)
 
+    def on_click(self, event):
+        """
+        Mouse click on the plot: store and show the target
+        """
+        # clicked outside the plot area
+        if event.inaxes != self.view.ax:
+            return
+
+        target = (float(event.xdata), float(event.ydata))
+        self.last_target = target
+
+        angles = self.solver.solve(self.arm, target)
+        
+        if angles is None:
+            print(f"Target unreachable at ({target[0]:.3f},{target[1]:.3f})")
+            self.view.set_target(target,reachable=False)
+            self.canvas.draw_idle()
+            return
+        
+        self.view.set_target(target,reachable=True)
+        for slider, angle in zip(self.angle_sliders, angles):
+            deg = np.degrees(angle)
+            deg = (deg + 180) % 360 - 180   # wrap radians to degrees [-180, 180)
+            slider.set(deg)
+
+        self.canvas.draw_idle()
+        
     def update_plot(self, _):
         """
         Read every slider, set angles and lengths, redraw
@@ -106,6 +136,7 @@ class ArmView:
         self.fig = Figure()
         self.ax = self.fig.add_subplot()
         self.line = self.ax.plot([], [], 'o-')[0]
+        self.target_marker = self.ax.plot([], [], 'rx', markersize=10)[0]
         self.setup_axes()
         self.update()
 
@@ -120,6 +151,18 @@ class ArmView:
         self.ax.set_aspect('equal')     # equal unit grid lengths
         self.ax.grid(True)              # show grid
         self.ax.set_title('Arm View')
+
+    def set_target(self, point, reachable):
+        """
+        Move the target marker to point (x,y) and color by whether arm can reach it
+        """
+        x, y = point
+        self.target_marker.set_data([x],[y])
+        if reachable:
+            self.target_marker.set_color('green')
+        else:
+            self.target_marker.set_color('red')
+
 
     def update(self):
         """
@@ -300,13 +343,6 @@ class IKSolver:
 
     def _solve_iterative(self, arm, target):
         raise NotImplementedError("Hasn't been implemented yet")
-
-
-        
-
-
-
-        
 
 if __name__ == '__main__':
     arm = Arm([Link(1), Link(1)])
