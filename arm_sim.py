@@ -82,7 +82,15 @@ class ArmApp:
                 variable=self.elbow_var,
                 command=self.on_elbow_toggle
             )
-            elbow_box.grid(row=len(self.arm.links), column=0, columnspan=3, sticky="w", padx=5)
+            elbow_box.grid(row=len(self.arm.links), column=0, columnspan=1, sticky="w", padx=5)
+            self.ghost_var = tk.BooleanVar(value=False)
+            ghost_box = tk.Checkbutton(
+                self.controls_frame,
+                text="Show ghost",
+                variable=self.ghost_var,
+                command=self.on_ghost_toggle
+            )
+            ghost_box.grid(row=len(self.arm.links), column=1, columnspan=1, sticky="w", padx=5)
 
     def on_click(self, event):
         """
@@ -119,6 +127,13 @@ class ArmApp:
         if self.last_target is not None:
             self.solve_and_apply(self.last_target)
 
+    def on_ghost_toggle(self):
+        """
+        Checkbox clicked: show or hide last target with ghost of opposite elbow configuration
+        """
+        if self.last_target is not None:
+            self.solve_and_apply(self.last_target)
+
     def solve_and_apply(self, target):
         """
         Solve target and update angle sliders
@@ -128,10 +143,17 @@ class ArmApp:
         if angles is None:
             print(f"Target unreachable at ({target[0]:.3f},{target[1]:.3f})")
             self.view.set_target(target,reachable=False)
+            self.view.set_ghost(None)
             self.canvas.draw_idle()
             return
-        
+
         self.view.set_target(target,reachable=True)
+        if len(self.arm.links) == 2 and self.ghost_var.get():
+            ghost_angles = self.ghost_solver.solve(self.arm, target)
+            self.view.set_ghost(self.arm.positions_for(ghost_angles))
+        else:
+            self.view.set_ghost(None)
+
         for slider, angle in zip(self.angle_sliders, angles):
             deg = np.degrees(angle)
             deg = (deg + 180) % 360 - 180   # wrap radians to degrees [-180, 180)
@@ -178,6 +200,7 @@ class ArmView:
         self.fig = Figure()
         self.ax = self.fig.add_subplot()
         self.line = self.ax.plot([], [], 'o-')[0]
+        self.ghost = self.ax.plot([], [], 'C0o-', alpha=0.3)[0]
         self.target_marker = self.ax.plot([], [], 'rx', markersize=10)[0]
         self.outer_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.reach(), fill=False, edgecolor='lightgray', linestyle='--'))
         self.inner_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.min_reach(), fill=False, edgecolor='lightgray', linestyle='--'))
@@ -207,7 +230,17 @@ class ArmView:
         else:
             self.target_marker.set_color('red')
 
-
+    def set_ghost(self, points):
+        """
+        Draw the ghost pose from joint positions, or hide it if points is None
+        """
+        if points is None:
+            self.ghost.set_data([], [])
+        else:
+            xs = points[:,0]
+            ys = points[:,1]
+            self.ghost.set_data(xs,ys)
+        
     def update(self):
         """
         Read arm joint positions and update new data into figure
@@ -337,6 +370,16 @@ class Arm:
             shortest = largest_link_len - fold
 
         return shortest
+
+    def positions_for(self, angles):
+        """
+        Return positions for given angles without moving the arm
+        """
+        saved_angles = self.get_angles()
+        self.set_angles(angles)
+        current_pos = self.joint_positions()
+        self.set_angles(saved_angles)
+        return current_pos
 
 class IKSolver:
     """
