@@ -249,15 +249,27 @@ class Arm:
 
         return shortest
 
-class TwoLinkIK:
+class IKSolver:
     """
     Inverse Kinematics Solver
     Solve arm configuration for a target destination of a 2-link arm in ArmApp
+    Or, if more than 2 links detected, use an iterative method
     """
-    def __init__(self,elbow_choice=+1):
+    def __init__(self, method="auto", elbow_choice=+1):
         self.elbow_choice = elbow_choice
+        self.method = method
 
     def solve(self, arm, target):
+        """
+        IK solver method dispatcher
+        Use the two link solver if only two links are used, else solve iteratively
+        """
+        if len(arm.links) == 2:
+            return self._solve_two_link(arm, target)
+        else:
+            return self._solve_iterative(arm, target)
+
+    def _solve_two_link(self, arm, target):
         """
         Solve inverse kinematics for a 2 link arm, default +1 elbow
         """
@@ -276,7 +288,7 @@ class TwoLinkIK:
 
         # clamp to [-1, 1] for np.acos and protect against floating point drift
         cos_t2 = np.clip(cos_t2, -1.0, 1.0)
-        t2 = self.elbow_choice * np.acos(cos_t2)      # theta 2 of link 2 relative to link 1, default elbow down
+        t2 = self.elbow_choice * np.acos(cos_t2)      # theta 2 of link 2 relative to link 1, default elbow +1
         sin_t2 = np.sin(t2)
 
         # find shoulder angle t1 from the angle to target plus or minus angle alpha caused by elbow
@@ -285,6 +297,9 @@ class TwoLinkIK:
         t1 = phi - alpha                                    # shoulder angle
 
         return [t1, t2]
+
+    def _solve_iterative(self, arm, target):
+        raise NotImplementedError("Hasn't been implemented yet")
 
 
         
