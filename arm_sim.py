@@ -12,13 +12,20 @@ class ArmApp:
     """
     # Made with support from Claude for building the GUI elements
     def __init__(self, arm):
+        # load arm and solvers
         self.arm = arm
         self.view = ArmView(arm)
         self.solver = IKSolver()
         self.ghost_solver = IKSolver(elbow_choice=-1)   # elbow position, opposite current 2-link IK elbow
+        # IK move A to B
         self.last_target = None
         self.start_target = None
         self.end_target = None
+        # animation playing
+        self.playing = False                            # playing status
+        self.anim = None                                # holds FuncAnimation for player
+        self.n_frames = 60
+        # setup Tk app
         self.root = tk.Tk()
         self.root.title("ArmSim")
         self.build_canvas(self.root)
@@ -94,8 +101,13 @@ class ArmApp:
             )
             ghost_box.grid(row=len(self.arm.links), column=1, columnspan=1, sticky="w", padx=5)
 
+        # clear start and end points button
         clear_button = tk.Button(self.controls_frame, text="Clear points", command=self.on_clear)
         clear_button.grid(row=len(self.arm.links), column=2, padx=5, pady=5)
+
+        # play animation from start and end points button
+        play_button = tk.Button(self.controls_frame, text="Play", command=self.on_play)
+        play_button.grid(row=len(self.arm.links), column=3, padx=5, pady=5)
 
     def on_click(self, event):
         """
@@ -103,6 +115,11 @@ class ArmApp:
         """
         # clicked outside the plot area
         if event.inaxes != self.view.ax:
+            return
+
+        # escape if animation already playing
+        if self.playing:
+            print(f"Animation playing, can't store target locations")
             return
 
         target = (float(event.xdata), float(event.ydata))
@@ -156,6 +173,62 @@ class ArmApp:
         """
         if self.last_target is not None:
             self.solve_and_apply(self.last_target)
+
+    def on_play(self):
+        """
+        Plays an animation derived from IK on start to end point
+        If already playing return.
+        If start_target or end_target is None, return.
+        """
+
+        if self.playing:
+            print(f"Already playing animation")
+            return
+        
+        if self.start_target is None or self.end_target is None:
+            print(f"Missing start or end targets, failed to play")
+            return
+
+        start_angles = self.solver.solve(self.arm, self.start_target)
+        end_angles = self.solver.solve(self.arm, self.end_target)
+
+        if start_angles is None or end_angles is None:
+            # Animation player only works if lengths are consistent
+            print(f"Failed to solve animation IK, lengths may have changed")
+            return
+        
+        self.start_array = np.array(start_angles)
+        self.end_array = np.array(end_angles)
+        # solve for how much each joint has to turn to travel from start to end
+        self.delta = self.end_array - self.start_array
+        self.delta = (self.delta + np.pi) % (2 * np.pi) - np.pi   # wrap radians [-pi, pi)
+
+        self.playing = True
+        
+        # set up library FuncAnimation API
+        self.anim = FuncAnimation(
+            self.view.fig,
+            self.animate_frame,
+            frames=self.n_frames,
+            interval=25,
+            repeat=False,
+        )
+
+        self.redraw_from_arm()
+
+    def animate_frame(self, i):
+        """
+        Once per frame pass the frame number and count up to frames - 1, syncing the sliders on the last frame by blending angles
+        Joint-space interpolation: move evenly between angles at a steady rate.
+        """
+        t = i / (self.n_frames - 1)
+        angles = self.start_array + t * self.delta
+        self.arm.set_angles(angles)
+        self.redraw_from_arm()
+
+        if i == (self.n_frames - 1):
+            self.playing = False
+            self.sync_sliders_from_arm()
 
     def solve_and_apply(self, target):
         """
