@@ -177,13 +177,27 @@ class ArmApp:
         else:
             self.view.set_ghost(None)
 
+        self.arm.set_angles(angles)
+        self.sync_sliders_from_arm()
+        self.redraw_from_arm()
+        return True
+
+    def redraw_from_arm(self):
+        """
+        Draw the current arm pose, not reading from sliders
+        """
+        self.view.update()
+        self.canvas.draw_idle()
+
+    def sync_sliders_from_arm(self):
+        """
+        Map the arm angles onto the angle sliders
+        """
+        angles = self.arm.get_angles()
         for slider, angle in zip(self.angle_sliders, angles):
             deg = np.degrees(angle)
             deg = (deg + 180) % 360 - 180   # wrap radians to degrees [-180, 180)
             slider.set(deg)
-
-        self.canvas.draw_idle()
-        return True
         
     def update_plot(self, _):
         """
@@ -206,8 +220,7 @@ class ArmApp:
         self.arm.set_angles(angle_list)
         self.arm.set_lengths(length_list)
         self.view.setup_axes()
-        self.view.update()
-        self.canvas.draw_idle()
+        self.redraw_from_arm()
 
     def run(self):
         """
