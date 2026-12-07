@@ -292,6 +292,7 @@ class ArmApp:
         Joint-space interpolation: move evenly between angles at a steady rate.
         """
         t = i / (self.n_frames - 1)
+        t = self.ease(t)
         if self.play_cartesian:
             point = self.start_point + t * (self.end_point - self.start_point)
             angles = self.solver.solve(self.arm, point)
@@ -312,6 +313,13 @@ class ArmApp:
         if i == (self.n_frames - 1):
             self.playing = False
             self.sync_sliders_from_arm()
+
+    def ease(self, t):
+        """
+        Apply cubic smoothstep ease-in-out
+        """
+        return 3 * t**2 - 2 * t**3
+         
 
     def solve_and_apply(self, target):
         """
