@@ -63,9 +63,9 @@ class ArmView:
             x, y = point
             self.start_marker.set_data([x],[y])
 
-    def set_path(self, points):
+    def set_path(self, points, reachable=True):
         """
-        Draws through a list of points
+        Draws through a list of points, gray if reachable and red if unreachable
         """
         if points is None:
             self.path_line.set_data([], [])
@@ -73,6 +73,11 @@ class ArmView:
             xs = points[:,0]
             ys = points[:,1]
             self.path_line.set_data(xs,ys)
+
+        if reachable:
+            self.path_line.set_color('gray')
+        else:
+            self.path_line.set_color('red')
 
     def clear_points(self):
         """

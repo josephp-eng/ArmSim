@@ -204,12 +204,13 @@ class ArmApp:
             return
         self.play_cartesian = self.cartesian_var.get()
 
-        plan = self.plan_joint_sweep()
+        plan = self.plan_joint_sweep(self.solver)
         if plan is None:
             print(f"Can't play: missing points or unreachable")
             return
 
         self.start_array, self.delta = plan
+        self.ghost_start, self.ghost_delta = self.plan_joint_sweep(self.ghost_solver)
         
         self.start_point = np.array(self.start_target)
         self.end_point = np.array(self.end_target)
@@ -226,15 +227,15 @@ class ArmApp:
 
         self.redraw_from_arm()
 
-    def plan_joint_sweep(self):
+    def plan_joint_sweep(self, solver):
         """
         Solve IK at start and end targets and return sweep
         """
         if self.start_target is None or self.end_target is None:
             return None
 
-        start_angles = self.solver.solve(self.arm, self.start_target)
-        end_angles = self.solver.solve(self.arm, self.end_target)
+        start_angles = solver.solve(self.arm, self.start_target)
+        end_angles = solver.solve(self.arm, self.end_target)
 
         if start_angles is None or end_angles is None:
             # Animation player only works if lengths are consistent
@@ -267,7 +268,7 @@ class ArmApp:
         """
         Build path points for solver and arm
         """
-        plan = self.plan_joint_sweep()
+        plan = self.plan_joint_sweep(self.solver)
 
         if plan is None:
             return None
@@ -294,10 +295,18 @@ class ArmApp:
         if self.play_cartesian:
             point = self.start_point + t * (self.end_point - self.start_point)
             angles = self.solver.solve(self.arm, point)
+            ghost_angles = self.ghost_solver.solve(self.arm, point)
             self.arm.set_angles(angles)
         else:
             angles = self.start_array + t * self.delta
+            ghost_angles = self.ghost_start + t * self.ghost_delta
             self.arm.set_angles(angles)
+            
+        if len(self.arm.links) == 2 and self.ghost_var.get():
+            self.view.set_ghost(self.arm.positions_for(ghost_angles))
+        else:
+            self.view.set_ghost(None)
+
         self.redraw_from_arm()
 
         if i == (self.n_frames - 1):
@@ -340,7 +349,12 @@ class ArmApp:
         """
         Updates IK path for changing targets, lengths, or elbow
         """
-        self.view.set_path(self.path_points())
+        points = self.path_points()
+
+        if self.cartesian_var.get():
+            self.view.set_path(points, self.cartesian_reachable())
+        else:
+            self.view.set_path(points)
 
     def sync_sliders_from_arm(self):
         """
