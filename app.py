@@ -111,6 +111,11 @@ class ArmApp:
         play_button = tk.Button(self.controls_frame, text="Play", command=self.on_play)
         play_button.grid(row=len(self.arm.links), column=3, padx=5, pady=5)
 
+        # cartesian mode button
+        self.cartesian_var = tk.BooleanVar(value=False)
+        cart_button = tk.Checkbutton(self.controls_frame, text="Cartesian Mode", variable=self.cartesian_var, command=self.on_cartesian_toggle)
+        cart_button.grid(row=len(self.arm.links), column=4, padx=5, pady=5)
+
     def on_click(self, event):
         """
         Mouse click on the plot: store target and pass to solve_and_apply, on success shift move end point to start point
@@ -179,6 +184,13 @@ class ArmApp:
         if self.last_target is not None:
             self.solve_and_apply(self.last_target)
 
+    def on_cartesian_toggle(self):
+        """
+        Checkbox clicked: enable/disable cartesian IK motion mode (move linearly instead of an arc)
+        """
+        self.refresh_path()
+        self.canvas.draw_idle()
+
     def on_play(self):
         """
         Plays an animation derived from IK on start to end point from joint sweep plan
@@ -186,6 +198,11 @@ class ArmApp:
         if self.playing:
             print(f"Failed to play: already playing animation")
             return
+        
+        if self.cartesian_var.get() and not self.cartesian_reachable():
+            print(f"Cartesian motion impossible: crosses min-reach or max-reach")
+            return
+        self.play_cartesian = self.cartesian_var.get()
 
         plan = self.plan_joint_sweep()
         if plan is None:
@@ -193,6 +210,9 @@ class ArmApp:
             return
 
         self.start_array, self.delta = plan
+        
+        self.start_point = np.array(self.start_target)
+        self.end_point = np.array(self.end_target)
 
         self.playing = True
         # set up library FuncAnimation API
@@ -227,11 +247,26 @@ class ArmApp:
         delta = (delta + np.pi) % (2 * np.pi) - np.pi   # wrap radians [-pi, pi)
         return start_array, delta
 
+    def cartesian_reachable(self):
+        """
+        Returns true or false if the path between two points is possible with linear motion
+        Will return false if passes through min-reach zone or is out of reach
+        """
+        if self.start_target is None or self.end_target is None:
+            return False
+        start_point = np.array(self.start_target)
+        end_point = np.array(self.end_target)
+        for t in np.linspace(0, 1, self.n_frames):
+            point = start_point + t * (end_point- start_point)
+            if self.solver.solve(self.arm, point) is None:
+                return False
+        
+        return True
+
     def path_points(self):
         """
         Build path points for solver and arm
         """
-        
         plan = self.plan_joint_sweep()
 
         if plan is None:
@@ -240,10 +275,13 @@ class ArmApp:
         start_array, delta = plan
 
         point_list = []
-        for t in np.linspace(0,1, self.n_frames):
-            angles = start_array + t * delta
-            hand = self.arm.positions_for(angles)[-1]
-            point_list.append(hand)
+        if self.cartesian_var.get():
+            return np.array([self.start_target, self.end_target])
+        else:
+            for t in np.linspace(0,1, self.n_frames):
+                angles = start_array + t * delta
+                hand = self.arm.positions_for(angles)[-1]
+                point_list.append(hand)
 
         return np.array(point_list)
 
@@ -253,8 +291,13 @@ class ArmApp:
         Joint-space interpolation: move evenly between angles at a steady rate.
         """
         t = i / (self.n_frames - 1)
-        angles = self.start_array + t * self.delta
-        self.arm.set_angles(angles)
+        if self.play_cartesian:
+            point = self.start_point + t * (self.end_point - self.start_point)
+            angles = self.solver.solve(self.arm, point)
+            self.arm.set_angles(angles)
+        else:
+            angles = self.start_array + t * self.delta
+            self.arm.set_angles(angles)
         self.redraw_from_arm()
 
         if i == (self.n_frames - 1):
