@@ -1,8 +1,10 @@
 import numpy as np
 import tkinter as tk
+from datetime import datetime
+from pathlib import Path
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-from matplotlib.animation import FuncAnimation
+from matplotlib.animation import FuncAnimation, PillowWriter
 
 from arm import Arm, Link
 from solver import IKSolver
@@ -26,7 +28,10 @@ class ArmApp:
         # animation playing
         self.playing = False                            # playing status
         self.anim = None                                # holds FuncAnimation for player
-        self.n_frames = 60
+        self.n_frames = 60                              # number of frames to divide one sweep
+        # export settings
+        self.pingpong_mode = False                      # ping pong (gif) status
+        self.total_frames = self.n_frames               # total frames (will be doubled with ping pong)
         # setup Tk app
         self.root = tk.Tk()
         self.root.title("ArmSim")
@@ -119,6 +124,11 @@ class ArmApp:
         # export gif button
         export_button = tk.Button(self.controls_frame, text="Export", command=self.on_export)
         export_button.grid(row=len(self.arm.links), column=5, padx=5, pady=5)
+
+        # status text, on its own row under the buttons (export progress and save location)
+        self.status_var = tk.StringVar(value="")
+        status_label = tk.Label(self.controls_frame, textvariable=self.status_var, anchor="w")
+        status_label.grid(row=len(self.arm.links) + 1, column=0, columnspan=6, sticky="w", padx=5)
 
     def on_click(self, event):
         """
@@ -230,10 +240,11 @@ class ArmApp:
 
         self.playing = True
         # set up library FuncAnimation API
+        self.total_frames = self.n_frames
         self.anim = FuncAnimation(
             self.view.fig,
             self.animate_frame,
-            frames=self.n_frames,
+            frames=self.total_frames,
             interval=25,
             repeat=False,
         )
@@ -303,9 +314,19 @@ class ArmApp:
         """
         Once per frame pass the frame number and count up to frames - 1, syncing the sliders on the last frame by blending angles
         Joint-space interpolation: move evenly between angles at a steady rate.
+        i is the loop counter passed by FuncAnimation
         """
-        t = i / (self.n_frames - 1)
+        # if not in ping pong mode or less than upper frame limit, run through frames (0-1)
+        if not self.pingpong_mode or i < self.n_frames:
+            t = i / (self.n_frames - 1)     # i goes 0 to 59
+
+        # second half of ping-pong: count frame numbers back down to reverse trip
+        else:
+            mirrored = (2*self.n_frames - 1) - i   # i goes 59-0 for return trip
+            t = mirrored / (self.n_frames - 1)
+        
         t = self.ease(t)
+
         if self.play_cartesian:
             point = self.start_point + t * (self.end_point - self.start_point)
             angles = self.solver.solve(self.arm, point)
@@ -323,8 +344,9 @@ class ArmApp:
 
         self.redraw_from_arm()
 
-        if i == (self.n_frames - 1):
-            self.playing = False
+        if i == self.total_frames - 1:
+            self.playing = False                        # end playing
+            self.pingpong_mode = False                  # make sure ping-pong mode ends false
             self.sync_sliders_from_arm()
 
     def ease(self, t):
@@ -335,10 +357,36 @@ class ArmApp:
 
     def on_export(self):
         """
-        Click event for export to GIF
+        Click event for export to GIF: write a ping-pong sweep to Pictures/ArmSim
         """
         if not self.prepare_sweep():
+            self.status_var.set("Can't export: needs two reachable points")
             return
+
+        self.pingpong_mode = True
+        self.total_frames = 2 * self.n_frames
+
+        # save in the user's Pictures folder, not wherever the app was started from
+        # (a packaged .exe may run from a temp folder that is deleted on exit)
+        export_dir = Path.home() / "Pictures" / "ArmSim"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")   # no colons: not allowed in Windows filenames
+        path = export_dir / f"sweep_{stamp}.gif"
+
+        # the loop below blocks Tk, so force the status text to paint before it starts
+        self.status_var.set("Writing GIF...")
+        self.root.update_idletasks()
+
+        # plain loop instead of FuncAnimation: no timer, so nothing replays after saving
+        writer = PillowWriter(fps=40)
+        with writer.saving(self.view.fig, str(path), dpi=100):
+            for i in range(self.total_frames):
+                self.animate_frame(i)
+                writer.grab_frame()
+
+        self.canvas.draw_idle()
+        self.status_var.set(f"Saved to {path}")
+        print(f"Saved {path}")
 
 
     def solve_and_apply(self, target):
