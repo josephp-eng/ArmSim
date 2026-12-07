@@ -131,7 +131,7 @@ class ArmApp:
             self.end_target = target
 
             self.view.set_start(self.start_target)  
-            self.view.set_path(self.start_target, self.end_target)
+            self.refresh_path()
             self.canvas.draw_idle()
 
     def on_clear(self):
@@ -149,6 +149,8 @@ class ArmApp:
         After clicking, dragging a length slider keeps the end effector on the marker
         """
         self.update_plot(_)
+        self.refresh_path()
+
         if self.last_target is not None:
             self.solve_and_apply(self.last_target)
 
@@ -163,6 +165,7 @@ class ArmApp:
 
         self.solver.elbow_choice = elbow
         self.ghost_solver.elbow_choice = -elbow
+        self.refresh_path()
 
         if self.last_target is not None:
             self.solve_and_apply(self.last_target)
@@ -176,35 +179,20 @@ class ArmApp:
 
     def on_play(self):
         """
-        Plays an animation derived from IK on start to end point
-        If already playing return.
-        If start_target or end_target is None, return.
+        Plays an animation derived from IK on start to end point from joint sweep plan
         """
-
         if self.playing:
-            print(f"Already playing animation")
-            return
-        
-        if self.start_target is None or self.end_target is None:
-            print(f"Missing start or end targets, failed to play")
+            print(f"Failed to play: already playing animation")
             return
 
-        start_angles = self.solver.solve(self.arm, self.start_target)
-        end_angles = self.solver.solve(self.arm, self.end_target)
-
-        if start_angles is None or end_angles is None:
-            # Animation player only works if lengths are consistent
-            print(f"Failed to solve animation IK, lengths may have changed")
+        plan = self.plan_joint_sweep()
+        if plan is None:
+            print(f"Can't play: missing points or unreachable")
             return
-        
-        self.start_array = np.array(start_angles)
-        self.end_array = np.array(end_angles)
-        # solve for how much each joint has to turn to travel from start to end
-        self.delta = self.end_array - self.start_array
-        self.delta = (self.delta + np.pi) % (2 * np.pi) - np.pi   # wrap radians [-pi, pi)
+
+        self.start_array, self.delta = plan
 
         self.playing = True
-        
         # set up library FuncAnimation API
         self.anim = FuncAnimation(
             self.view.fig,
@@ -215,6 +203,47 @@ class ArmApp:
         )
 
         self.redraw_from_arm()
+
+    def plan_joint_sweep(self):
+        """
+        Solve IK at start and end targets and return sweep
+        """
+        if self.start_target is None or self.end_target is None:
+            return None
+
+        start_angles = self.solver.solve(self.arm, self.start_target)
+        end_angles = self.solver.solve(self.arm, self.end_target)
+
+        if start_angles is None or end_angles is None:
+            # Animation player only works if lengths are consistent
+            return None
+        
+        start_array = np.array(start_angles)
+        end_array = np.array(end_angles)
+        # solve for how much each joint has to turn to travel from start to end
+        delta = end_array - start_array
+        delta = (delta + np.pi) % (2 * np.pi) - np.pi   # wrap radians [-pi, pi)
+        return start_array, delta
+
+    def path_points(self):
+        """
+        Build path points for solver and arm
+        """
+        
+        plan = self.plan_joint_sweep()
+
+        if plan is None:
+            return None
+        
+        start_array, delta = plan
+
+        point_list = []
+        for t in np.linspace(0,1, self.n_frames):
+            angles = start_array + t * delta
+            hand = self.arm.positions_for(angles)[-1]
+            point_list.append(hand)
+
+        return np.array(point_list)
 
     def animate_frame(self, i):
         """
@@ -261,6 +290,12 @@ class ArmApp:
         """
         self.view.update()
         self.canvas.draw_idle()
+
+    def refresh_path(self):
+        """
+        Updates IK path for changing targets, lengths, or elbow
+        """
+        self.view.set_path(self.path_points())
 
     def sync_sliders_from_arm(self):
         """
@@ -363,14 +398,16 @@ class ArmView:
             x, y = point
             self.start_marker.set_data([x],[y])
 
-    def set_path(self, start, end):
+    def set_path(self, points):
         """
-        Dotted line from start to end, or hide it if either point is missing
+        Draws through a list of points
         """
-        if start is None or end is None:
+        if points is None:
             self.path_line.set_data([], [])
         else:
-            self.path_line.set_data([start[0], end[0]], [start[1], end[1]])
+            xs = points[:,0]
+            ys = points[:,1]
+            self.path_line.set_data(xs,ys)
 
     def clear_points(self):
         """
@@ -378,7 +415,7 @@ class ArmView:
         """
         self.target_marker.set_data([], [])
         self.set_start(None)
-        self.set_path(None, None)
+        self.set_path(None)
         self.set_ghost(None)
         
     def update(self):
