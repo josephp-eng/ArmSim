@@ -116,6 +116,10 @@ class ArmApp:
         cart_button = tk.Checkbutton(self.controls_frame, text="Cartesian Mode", variable=self.cartesian_var, command=self.on_cartesian_toggle)
         cart_button.grid(row=len(self.arm.links), column=4, padx=5, pady=5)
 
+        # export gif button
+        export_button = tk.Button(self.controls_frame, text="Export", command=self.on_export)
+        export_button.grid(row=len(self.arm.links), column=5, padx=5, pady=5)
+
     def on_click(self, event):
         """
         Mouse click on the plot: store target and pass to solve_and_apply, on success shift move end point to start point
@@ -191,29 +195,38 @@ class ArmApp:
         self.refresh_path()
         self.canvas.draw_idle()
 
-    def on_play(self):
+    def prepare_sweep(self):
         """
-        Plays an animation derived from IK on start to end point from joint sweep plan
+        Checks if sweep is possible. False if already playing, cartesian set and out of reach, or is missing points
         """
         if self.playing:
-            print(f"Failed to play: already playing animation")
-            return
+            print(f"Can't run sweep: already playing animation")
+            return False
         
         if self.cartesian_var.get() and not self.cartesian_reachable():
-            print(f"Cartesian motion impossible: crosses min-reach or max-reach")
-            return
+            print(f"Cartesian sweep impossible: crosses min-reach or max-reach")
+            return False
         self.play_cartesian = self.cartesian_var.get()
 
         plan = self.plan_joint_sweep(self.solver)
         if plan is None:
-            print(f"Can't play: missing points or unreachable")
-            return
+            print(f"Can't run sweep: missing points or unreachable")
+            return False
 
         self.start_array, self.delta = plan
         self.ghost_start, self.ghost_delta = self.plan_joint_sweep(self.ghost_solver)
         
         self.start_point = np.array(self.start_target)
         self.end_point = np.array(self.end_target)
+
+        return True
+
+    def on_play(self):
+        """
+        Plays an animation derived from IK on start to end point from joint sweep plan
+        """
+        if not self.prepare_sweep():
+            return
 
         self.playing = True
         # set up library FuncAnimation API
@@ -319,7 +332,14 @@ class ArmApp:
         Apply cubic smoothstep ease-in-out
         """
         return 3 * t**2 - 2 * t**3
-         
+
+    def on_export(self):
+        """
+        Click event for export to GIF
+        """
+        if not self.prepare_sweep():
+            return
+
 
     def solve_and_apply(self, target):
         """
