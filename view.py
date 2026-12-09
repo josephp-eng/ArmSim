@@ -7,7 +7,10 @@ class ArmView:
     """
     def __init__(self,arm):
         self.arm = arm
-        self.fig = Figure()
+        # shorter than matplotlib's default 6.4 x 4.8 inches, with tighter top/bottom margins,
+        # so the fixed-size window still fits on screens with display scaling
+        self.fig = Figure(figsize=(6.4, 4.0))
+        self.fig.subplots_adjust(top=0.92, bottom=0.08)
         self.ax = self.fig.add_subplot()
         # links: thick line with rounded ends; joints drawn on top as separate markers
         # (zorder sets drawing order: higher numbers are drawn over lower ones)
