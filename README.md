@@ -51,15 +51,15 @@ Angles are in radians inside the code and in degrees on the sliders. $L_1, L_2$ 
 
 Each link is a 3×3 transform that rotates by its angle and then moves along itself by its length (a planar Denavit–Hartenberg matrix):
 
-$$
+```math
 T_i = \begin{bmatrix} \cos\theta_i & -\sin\theta_i & L_i\cos\theta_i \\ \sin\theta_i & \cos\theta_i & L_i\sin\theta_i \\ 0 & 0 & 1 \end{bmatrix}
-$$
+```
 
 Multiplying them from the base outward ($T_1$, then $T_1 T_2$, …) gives each joint's frame. The joint's position is the top two numbers of the last column. For two links, that works out to:
 
-$$
+```math
 x = L_1\cos\theta_1 + L_2\cos(\theta_1+\theta_2) \qquad y = L_1\sin\theta_1 + L_2\sin(\theta_1+\theta_2)
-$$
+```
 
 The chained-matrix approach works for any number of links, which is why `Arm` isn't limited to two.
 
@@ -74,23 +74,23 @@ Both are drawn as dashed circles.
 
 For a target $(x, y)$, the base, the elbow and the hand form a triangle with sides $L_1$, $L_2$ and the distance $d = \sqrt{x^2+y^2}$. The law of cosines gives the elbow angle:
 
-$$
+```math
 \cos\theta_2 = \frac{x^2 + y^2 - L_1^2 - L_2^2}{2 L_1 L_2}
-$$
+```
 
 If that value is outside $[-1, 1]$, the target is too far or too close and the solver returns `None`. Otherwise:
 
-$$
+```math
 \theta_2 = \pm\arccos(\cos\theta_2)
-$$
+```
 
 The $\pm$ is the elbow choice: one sign bends the elbow one way, the other sign mirrors it. **Flip elbow** switches the sign, and the **ghost** is the arm drawn with the other sign.
 
 The shoulder angle is the direction to the target, corrected for how far the bent elbow pulls the hand off that line:
 
-$$
-\theta_1 = \operatorname{atan2}(y, x) - \operatorname{atan2}(L_2\sin\theta_2,\; L_1 + L_2\cos\theta_2)
-$$
+```math
+\theta_1 = \mathrm{atan2}(y, x) - \mathrm{atan2}(L_2\sin\theta_2,\; L_1 + L_2\cos\theta_2)
+```
 
 `atan2` is used instead of `atan` because it handles all four quadrants.
 
@@ -98,15 +98,15 @@ $$
 
 Solve IK at Start and at End, then find how far each joint has to turn:
 
-$$
+```math
 \Delta = \theta_{end} - \theta_{start}
-$$
+```
 
 $\Delta$ is wrapped into $[-\pi, \pi)$, so each joint takes the short way around instead of spinning almost a full turn. Each frame, with $t$ going from 0 to 1:
 
-$$
+```math
 \theta(t) = \theta_{start} + t\,\Delta
-$$
+```
 
 The joints move at a steady rate, so the hand traces a curve, not a straight line. The ghost's turn is wrapped relative to the arm's, so near 180° the two don't go opposite ways. Its curve can differ from the arm's when the links have different lengths, and it is shown as a faint blue dotted line.
 
@@ -114,9 +114,9 @@ The joints move at a steady rate, so the hand traces a curve, not a straight lin
 
 The hand moves along the straight line from point $A$ to point $B$:
 
-$$
+```math
 p(t) = A + t\,(B - A)
-$$
+```
 
 IK is solved again at every frame for $p(t)$. Before playing, the app samples the line (one point per frame) and refuses the sweep if any point falls outside the reach ring or inside the hole.
 
@@ -124,9 +124,9 @@ IK is solved again at every frame for $p(t)$. Before playing, the app samples th
 
 A plain $t$ starts and stops abruptly. Each frame's $t$ is passed through a cubic smoothstep first:
 
-$$
+```math
 s(t) = 3t^2 - 2t^3
-$$
+```
 
 It still runs from 0 to 1, but its slope is zero at both ends. The arm speeds up gently and slows down into the target.
 
