@@ -1,3 +1,4 @@
+import sys
 import numpy as np
 import tkinter as tk
 from datetime import datetime
@@ -9,6 +10,17 @@ from matplotlib.animation import FuncAnimation, PillowWriter
 from arm import Arm, Link
 from solver import IKSolver
 from view import ArmView
+
+
+def resource_path(relative):
+    """
+    Path to a file bundled with the app (like the icon).
+    Running as a script: relative to this file. Packaged with PyInstaller: relative to the
+    temporary folder it unpacks into (sys._MEIPASS), since __file__ isn't next to the files there.
+    """
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+    return base / relative
+
 
 class ArmApp:
     """
@@ -36,8 +48,37 @@ class ArmApp:
         # setup Tk app
         self.root = tk.Tk()
         self.root.title("ArmSim")
+        self.set_icon()
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)   # run on_close when the window's X is clicked
         self.build_canvas(self.root)
         self.build_controls(self.root)
+
+    def set_icon(self):
+        """
+        Window and taskbar icon. Skipped quietly if the icon file is missing
+        """
+        if sys.platform == "win32":
+            # without this, Windows groups the window under python.exe and shows Python's icon in the taskbar
+            try:
+                import ctypes
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ArmSim")
+            except (AttributeError, OSError):
+                pass
+        try:
+            self.icon_image = tk.PhotoImage(file=str(resource_path("assets/icon.png")))   # keep a reference or Tk drops it
+            self.root.iconphoto(True, self.icon_image)
+        except tk.TclError:
+            pass
+
+    def on_close(self):
+        """
+        Window closed: stop a running sweep's timer before tearing down Tk, so it doesn't fire into a destroyed window
+        """
+        if self.anim is not None and self.anim.event_source is not None:
+            self.anim.event_source.stop()
+        self.playing = False
+        self.root.quit()        # leave mainloop
+        self.root.destroy()     # then free the window
 
     def build_canvas(self, parent):
         """
@@ -91,6 +132,7 @@ class ArmApp:
             length.grid(row=i, column=2, padx=5)
             self.length_sliders.append(length)
 
+        self.motion_widgets = []    # checkboxes that change the sweep, locked while it plays
         if len(self.arm.links) == 2:
             self.elbow_var = tk.BooleanVar(value=False)
             elbow_box = tk.Checkbutton(
@@ -108,6 +150,7 @@ class ArmApp:
                 command=self.on_ghost_toggle
             )
             ghost_box.grid(row=len(self.arm.links), column=1, columnspan=1, sticky="w", padx=5)
+            self.motion_widgets += [elbow_box, ghost_box]
 
         # clear start and end points button
         clear_button = tk.Button(self.controls_frame, text="Clear points", command=self.on_clear)
@@ -121,15 +164,25 @@ class ArmApp:
         self.cartesian_var = tk.BooleanVar(value=False)
         cart_button = tk.Checkbutton(self.controls_frame, text="Cartesian Mode", variable=self.cartesian_var, command=self.on_cartesian_toggle)
         cart_button.grid(row=len(self.arm.links), column=4, padx=5, pady=5)
+        self.motion_widgets.append(cart_button)
 
         # export gif button
         export_button = tk.Button(self.controls_frame, text="Export", command=self.on_export)
         export_button.grid(row=len(self.arm.links), column=5, padx=5, pady=5)
 
-        # status text, on its own row under the buttons (export progress and save location)
-        self.status_var = tk.StringVar(value="Click the plot to set a target, or use the sliders and jog buttons!")
+        # mode: Manual (move the arm, set points) or Animate (play and export), on its own row under the buttons
+        self.mode_var = tk.StringVar(value="manual")
+        mode_frame = tk.Frame(self.controls_frame)
+        mode_frame.grid(row=len(self.arm.links) + 1, column=0, columnspan=6, sticky="w", padx=5)
+        tk.Label(mode_frame, text="Mode:").pack(side=tk.LEFT)
+        for text, value in (("Manual", "manual"), ("Animate", "animate")):
+            tk.Radiobutton(mode_frame, text=text, variable=self.mode_var, value=value,
+                           command=self.on_mode_change).pack(side=tk.LEFT)
+
+        # status text, on its own row under the mode (export progress and save location)
+        self.status_var = tk.StringVar(value="Manual mode: click the plot or jog to set Start and End, then switch to Animate to play or export")
         status_label = tk.Label(self.controls_frame, textvariable=self.status_var, anchor="w")
-        status_label.grid(row=len(self.arm.links) + 1, column=0, columnspan=6, sticky="w", padx=5)
+        status_label.grid(row=len(self.arm.links) + 2, column=0, columnspan=6, sticky="w", padx=5)
 
         # manual move frame
         self.jog_frame = tk.Frame(master=self.controls_frame)
@@ -137,7 +190,7 @@ class ArmApp:
         # hand position read out
         self.hand_readout = tk.StringVar(value="")
         hand_label = tk.Label(self.jog_frame, textvariable=self.hand_readout, anchor="w")
-        hand_label.grid(row=3, column=0, columnspan=3, sticky="w", padx=5)
+        hand_label.grid(row=3, column=0, columnspan=3, padx=5)      # no sticky: centred under the pad
         # jog buttons
         jog_x_r = tk.Button(self.jog_frame, text="+X", command=lambda: self.jog(1, 0))
         jog_x_r.grid(row=1, column=2)
@@ -147,14 +200,93 @@ class ArmApp:
         jog_y_up.grid(row=0, column=1)
         jog_y_down = tk.Button(self.jog_frame, text="-Y", command=lambda: self.jog(0, -1))
         jog_y_down.grid(row=2, column=1)
-        # step size
+        # step size, to the right of +X with a small label above it
+        tk.Label(self.jog_frame, text="Step").grid(row=0, column=3, sticky="s", padx=(10, 0))
         self.jog_step = tk.Spinbox(self.jog_frame, values=(0.1, 0.01, 0.05, 0.25), width=5, state="readonly")
-        self.jog_step.grid(row=4, column=0, columnspan=3, sticky="w", padx=5)
+        self.jog_step.grid(row=1, column=3, padx=(10, 0))
         # setpoints
         set_start_btn = tk.Button(self.jog_frame, text="Set Start", command=lambda: self.set_point("start"))
         set_start_btn.grid(row=5, column=0, sticky="w", padx=5)
         set_end_btn = tk.Button(self.jog_frame, text="Set End", command=lambda: self.set_point("end"))
         set_end_btn.grid(row=5, column=2, sticky="w", padx=5)
+
+        # which widgets each mode turns on (the other mode greys them out)
+        self.manual_widgets = (self.angle_sliders + self.length_sliders
+                               + [clear_button, jog_x_r, jog_x_l, jog_y_up, jog_y_down,
+                                  self.jog_step, set_start_btn, set_end_btn])
+        self.animate_widgets = [play_button, export_button]
+
+        # colours a slider goes back to when it's unlocked (locked ones are drawn grey)
+        self.slider_fg = self.angle_sliders[0].cget("fg")
+        self.slider_trough = self.angle_sliders[0].cget("troughcolor")
+
+        # a greyed-out widget ignores clicks silently, so listen for the click itself and explain why
+        for slider in self.angle_sliders + self.length_sliders:
+            slider.bind("<Button-1>", lambda e: self.on_locked_click(
+                e, "Animate mode: sliders are locked. Switch to Manual to move the arm"), add="+")
+        for widget in (jog_x_r, jog_x_l, jog_y_up, jog_y_down, self.jog_step):
+            widget.bind("<Button-1>", lambda e: self.on_locked_click(
+                e, "Animate mode: jog is locked. Switch to Manual to move the arm"), add="+")
+        for widget in (set_start_btn, set_end_btn, clear_button):
+            widget.bind("<Button-1>", lambda e: self.on_locked_click(
+                e, "Animate mode: can't change Start/End points. Switch to Manual to change them"), add="+")
+        for widget in self.animate_widgets:
+            widget.bind("<Button-1>", lambda e: self.on_locked_click(
+                e, "Manual mode: switch to Animate to Play or Export"), add="+")
+        for widget in self.motion_widgets:
+            widget.bind("<Button-1>", lambda e: self.on_locked_click(
+                e, "Sweep playing: wait for it to finish before changing elbow, ghost or Cartesian"), add="+")
+
+        self.apply_mode()
+
+    def on_locked_click(self, event, message):
+        """
+        Click on any control: if it's greyed out by the current mode, say why in the status line
+        """
+        if str(event.widget.cget("state")) == "disabled":
+            self.show_status(message)
+
+    def on_mode_change(self):
+        """
+        Mode radio button clicked. Not allowed mid-sweep: the sliders would fight the animation
+        """
+        if self.playing:
+            self.mode_var.set("animate")
+            self.show_status("Can't switch mode while a sweep is playing")
+            return
+        self.apply_mode()
+        if self.mode_var.get() == "manual":
+            self.show_status("Manual mode: click the plot or jog to set Start and End")
+        else:
+            self.show_status("Animate mode: sliders, jog and points are locked. Play or Export the sweep")
+
+    def apply_mode(self):
+        """
+        Grey out the widgets that don't belong to the current mode
+        """
+        manual = self.mode_var.get() == "manual"
+        for widget in self.manual_widgets:
+            self.set_enabled(widget, manual)
+        for widget in self.animate_widgets:
+            self.set_enabled(widget, not manual)
+
+    def set_enabled(self, widget, enabled):
+        """
+        Enable or grey out one widget. The step Spinbox goes back to readonly (arrows only) rather than typeable
+        """
+        if not enabled:
+            widget.config(state="disabled")
+        elif widget is self.jog_step:
+            widget.config(state="readonly")
+        else:
+            widget.config(state="normal")
+
+        # a disabled Scale looks almost the same as a live one, so grey its text and trough too
+        if isinstance(widget, tk.Scale):
+            if enabled:
+                widget.config(fg=self.slider_fg, troughcolor=self.slider_trough)
+            else:
+                widget.config(fg="gray60", troughcolor=widget.cget("bg"))
 
     def on_click(self, event):
         """
@@ -166,7 +298,11 @@ class ArmApp:
 
         # escape if animation already playing
         if self.playing:
-            self.show_status("Animation playing, can't store target locations")
+            self.show_status("Sweep playing: can't change Start/End points until it finishes")
+            return
+
+        if self.mode_var.get() != "manual":
+            self.show_status("Animate mode: can't change Start/End points. Switch to Manual to change them")
             return
 
         target = (float(event.xdata), float(event.ydata))
@@ -222,6 +358,8 @@ class ArmApp:
         """
         Checkbox clicked: show or hide last target with ghost of opposite elbow configuration
         """
+        self.refresh_path()             # shows or hides the ghost's route
+        self.canvas.draw_idle()
         if self.last_target is not None:
             self.solve_and_apply(self.last_target)
 
@@ -289,13 +427,8 @@ class ArmApp:
             return False
 
         self.start_array, self.delta = plan
-        self.ghost_start, self.ghost_delta = self.plan_joint_sweep(self.ghost_solver)
-        # turn the ghost the same way round as the arm: near 180 degrees the two plans could
-        # otherwise pick opposite directions and the ghost would sweep across the far side
-        diff = self.ghost_delta - self.delta
-        diff = (diff + np.pi) % (2 * np.pi) - np.pi     # wrap the difference, not the delta
-        self.ghost_delta = self.delta + diff
-        
+        self.ghost_start, self.ghost_delta = self.plan_ghost_sweep(self.delta)
+
         self.start_point = np.array(self.start_target)
         self.end_point = np.array(self.end_target)
 
@@ -311,6 +444,8 @@ class ArmApp:
             return
 
         self.playing = True
+        for widget in self.motion_widgets:      # toggling these mid-sweep makes the arm jump
+            self.set_enabled(widget, False)
         # set up library FuncAnimation API
         self.total_frames = self.n_frames
         self.anim = FuncAnimation(
@@ -343,6 +478,41 @@ class ArmApp:
         delta = end_array - start_array
         delta = (delta + np.pi) % (2 * np.pi) - np.pi   # wrap radians [-pi, pi)
         return start_array, delta
+
+    def plan_ghost_sweep(self, delta):
+        """
+        Joint sweep for the opposite elbow, turning the same way round as the arm's sweep (delta)
+        """
+        ghost_start, ghost_delta = self.plan_joint_sweep(self.ghost_solver)
+        # near 180 degrees the two plans could otherwise pick opposite directions
+        # and the ghost would sweep across the far side
+        diff = ghost_delta - delta
+        diff = (diff + np.pi) % (2 * np.pi) - np.pi     # wrap the difference, not the delta
+        return ghost_start, delta + diff
+
+    def sweep_points(self, start_array, delta):
+        """
+        Hand positions along a joint sweep, one per frame
+        """
+        point_list = []
+        for t in np.linspace(0, 1, self.n_frames):
+            angles = start_array + t * delta
+            point_list.append(self.arm.positions_for(angles)[-1])
+        return np.array(point_list)
+
+    def ghost_path_points(self):
+        """
+        Hand route of the ghost's joint sweep, or None if there's nothing to show
+        (no ghost, Cartesian mode where the ghost follows the same line, or no valid sweep)
+        """
+        if len(self.arm.links) != 2 or not self.ghost_var.get() or self.cartesian_var.get():
+            return None
+        plan = self.plan_joint_sweep(self.solver)
+        if plan is None:
+            return None
+        _, delta = plan
+        ghost_start, ghost_delta = self.plan_ghost_sweep(delta)
+        return self.sweep_points(ghost_start, ghost_delta)
 
     def cartesian_reachable(self):
         """
@@ -377,15 +547,7 @@ class ArmApp:
             return None
         
         start_array, delta = plan
-
-        point_list = []
-
-        for t in np.linspace(0,1, self.n_frames):
-            angles = start_array + t * delta
-            hand = self.arm.positions_for(angles)[-1]
-            point_list.append(hand)
-
-        return np.array(point_list)
+        return self.sweep_points(start_array, delta)
 
     def animate_frame(self, i):
         """
@@ -425,6 +587,8 @@ class ArmApp:
             self.playing = False                        # end playing
             self.pingpong_mode = False                  # make sure ping-pong mode ends false
             self.sync_sliders_from_arm()
+            for widget in self.motion_widgets:          # sweep over: unlock elbow, ghost, Cartesian
+                self.set_enabled(widget, True)
 
     def ease(self, t):
         """
@@ -520,6 +684,8 @@ class ArmApp:
             else:
                 self.view.set_path(None)
 
+        self.view.set_ghost_path(self.ghost_path_points())
+
     def sync_sliders_from_arm(self):
         """
         Map the arm angles onto the angle sliders
@@ -528,7 +694,11 @@ class ArmApp:
         for slider, angle in zip(self.angle_sliders, angles):
             deg = np.degrees(angle)
             deg = (deg + 180) % 360 - 180   # wrap radians to degrees [-180, 180)
+            # a greyed-out (Animate mode) slider ignores set(), so enable it just long enough to move it
+            state = slider.cget("state")
+            slider.config(state="normal")
             slider.set(deg)
+            slider.config(state=state)
         
     def update_plot(self, _):
         """

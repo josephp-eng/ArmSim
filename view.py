@@ -9,14 +9,19 @@ class ArmView:
         self.arm = arm
         self.fig = Figure()
         self.ax = self.fig.add_subplot()
-        self.line = self.ax.plot([], [], 'o-')[0]
-        self.ghost = self.ax.plot([], [], 'C0o-', alpha=0.3)[0]
-        self.target_marker = self.ax.plot([], [], 'rx', markersize=10)[0]
-        self.start_marker = self.ax.plot([], [], 'ko', markerfacecolor='none', markersize=10)[0]
+        # links: thick line with rounded ends; joints drawn on top as separate markers
+        # (zorder sets drawing order: higher numbers are drawn over lower ones)
+        self.line = self.ax.plot([], [], '-', color='C0', linewidth=9, solid_capstyle='round', zorder=3)[0]
+        self.joints = self.ax.plot([], [], 'o', markersize=7, markerfacecolor='white', markeredgecolor='#1a3d5c', markeredgewidth=2, zorder=4)[0]
+        self.ghost = self.ax.plot([], [], '-', color='C0', linewidth=9, solid_capstyle='round', alpha=0.25, zorder=2)[0]
+        self.target_marker = self.ax.plot([], [], 'rx', markersize=10, markeredgewidth=2, zorder=5)[0]
+        self.start_marker = self.ax.plot([], [], 'ko', markerfacecolor='none', markersize=10, markeredgewidth=2, zorder=5)[0]
         self.outer_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.reach(), fill=False, edgecolor='lightgray', linestyle='--'))
         self.inner_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.min_reach(), fill=False, edgecolor='lightgray', linestyle='--'))
-        self.path_line = self.ax.plot([], [], ':', color='gray')[0]
-        self.end_marker = self.ax.plot([], [], 'kx', markerfacecolor='none', markersize=10)[0]
+        self.path_line = self.ax.plot([], [], ':', color='gray', zorder=1)[0]
+        self.end_marker = self.ax.plot([], [], 'kx', markersize=10, markeredgewidth=2, zorder=5)[0]
+        # faint dotted line: the route the ghost's hand takes in a joint sweep (differs from the arm's when lengths differ)
+        self.ghost_path_line = self.ax.plot([], [], ':', color='C0', alpha=0.5, zorder=1)[0]
         self.setup_axes()
         self.update()
 
@@ -93,6 +98,15 @@ class ArmView:
         else:
             self.path_line.set_color('red')
 
+    def set_ghost_path(self, points):
+        """
+        Draw the ghost's hand route through a list of points, or hide it if points is None
+        """
+        if points is None:
+            self.ghost_path_line.set_data([], [])
+        else:
+            self.ghost_path_line.set_data(points[:,0], points[:,1])
+
     def clear_points(self):
         """
         Hide the target, start marker, path line and ghost
@@ -102,6 +116,7 @@ class ArmView:
         self.set_end(None)
         self.set_path(None)
         self.set_ghost(None)
+        self.set_ghost_path(None)
         
     def update(self):
         """
@@ -111,5 +126,6 @@ class ArmView:
         xs = pts[:,0]
         ys = pts[:,1]
         self.line.set_data(xs, ys)     # redraw Arm with Line2D each pose update
+        self.joints.set_data(xs, ys)   # joint circles sit on the same points
         self.outer_reach.set_radius(self.arm.reach())
         self.inner_reach.set_radius(self.arm.min_reach())
