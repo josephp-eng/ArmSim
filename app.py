@@ -25,6 +25,7 @@ class ArmApp:
         self.last_target = None
         self.start_target = None
         self.end_target = None
+        self.last_arc = None                            # last good arc
         # animation playing
         self.playing = False                            # playing status
         self.anim = None                                # holds FuncAnimation for player
@@ -126,9 +127,21 @@ class ArmApp:
         export_button.grid(row=len(self.arm.links), column=5, padx=5, pady=5)
 
         # status text, on its own row under the buttons (export progress and save location)
-        self.status_var = tk.StringVar(value="")
+        self.status_var = tk.StringVar(value="Click the plot to set a target, or use the sliders and jog buttons!")
         status_label = tk.Label(self.controls_frame, textvariable=self.status_var, anchor="w")
         status_label.grid(row=len(self.arm.links) + 1, column=0, columnspan=6, sticky="w", padx=5)
+
+        # manual move frame
+        self.jog_frame = tk.Frame(master=self.controls_frame)
+        self.jog_frame.grid(row=0, rowspan=len(self.arm.links), column=3, columnspan=3, padx=20)
+        jog_x_r = tk.Button(self.jog_frame, text="+X", command=lambda: self.jog(0.1, 0))
+        jog_x_r.grid(row=1, column=2)
+        jog_x_l = tk.Button(self.jog_frame, text="-X", command=lambda: self.jog(-0.1, 0))
+        jog_x_l.grid(row=1, column=0)
+        jog_y_up = tk.Button(self.jog_frame, text="+Y", command=lambda: self.jog(0, 0.1))
+        jog_y_up.grid(row=0, column=1)
+        jog_y_down = tk.Button(self.jog_frame, text="-Y", command=lambda: self.jog(0, -0.1))
+        jog_y_down.grid(row=2, column=1)
 
     def on_click(self, event):
         """
@@ -140,7 +153,7 @@ class ArmApp:
 
         # escape if animation already playing
         if self.playing:
-            print(f"Animation playing, can't store target locations")
+            self.show_status("Animation playing, can't store target locations")
             return
 
         target = (float(event.xdata), float(event.ydata))
@@ -162,6 +175,7 @@ class ArmApp:
         self.last_target = None
         self.start_target = None
         self.end_target = None
+        self.last_arc = None
         self.view.clear_points()
         self.canvas.draw_idle()
 
@@ -205,22 +219,35 @@ class ArmApp:
         self.refresh_path()
         self.canvas.draw_idle()
 
+    def jog(self, dx, dy):
+        """
+        Allow for manual jog move of end effector position in X,Y
+        """
+        if self.playing:
+            self.show_status("Can't jog: already playing animation")
+            return None
+
+        hand_pos = self.arm.end_effector()
+        target = hand_pos + np.array([dx,dy])
+        if self.solve_and_apply(target):
+            self.last_target = target
+
     def prepare_sweep(self):
         """
         Checks if sweep is possible. False if already playing, cartesian set and out of reach, or is missing points
         """
         if self.playing:
-            print(f"Can't run sweep: already playing animation")
+            self.show_status("Can't run sweep: already playing animation")
             return False
         
         if self.cartesian_var.get() and not self.cartesian_reachable():
-            print(f"Cartesian sweep impossible: crosses min-reach or max-reach")
+            self.show_status("Cartesian sweep impossible: crosses min-reach or max-reach")
             return False
         self.play_cartesian = self.cartesian_var.get()
 
         plan = self.plan_joint_sweep(self.solver)
         if plan is None:
-            print(f"Can't run sweep: missing points or unreachable")
+            self.show_status("Can't run sweep: missing points or unreachable")
             return False
 
         self.start_array, self.delta = plan
@@ -292,6 +319,13 @@ class ArmApp:
         """
         Build path points for solver and arm
         """
+        # Check if the points are missing
+        if self.start_target is None or self.end_target is None:
+            return None
+        # Check if Cartesian is ticked
+        if self.cartesian_var.get():
+            return np.array([self.start_target, self.end_target])
+        
         plan = self.plan_joint_sweep(self.solver)
 
         if plan is None:
@@ -300,13 +334,11 @@ class ArmApp:
         start_array, delta = plan
 
         point_list = []
-        if self.cartesian_var.get():
-            return np.array([self.start_target, self.end_target])
-        else:
-            for t in np.linspace(0,1, self.n_frames):
-                angles = start_array + t * delta
-                hand = self.arm.positions_for(angles)[-1]
-                point_list.append(hand)
+
+        for t in np.linspace(0,1, self.n_frames):
+            angles = start_array + t * delta
+            hand = self.arm.positions_for(angles)[-1]
+            point_list.append(hand)
 
         return np.array(point_list)
 
@@ -360,7 +392,6 @@ class ArmApp:
         Click event for export to GIF: write a ping-pong sweep to Pictures/ArmSim
         """
         if not self.prepare_sweep():
-            self.status_var.set("Can't export: needs two reachable points")
             return
 
         self.pingpong_mode = True
@@ -374,7 +405,7 @@ class ArmApp:
         path = export_dir / f"sweep_{stamp}.gif"
 
         # the loop below blocks Tk, so force the status text to paint before it starts
-        self.status_var.set("Writing GIF...")
+        self.show_status("Writing GIF...")
         self.root.update_idletasks()
 
         # plain loop instead of FuncAnimation: no timer, so nothing replays after saving
@@ -385,9 +416,7 @@ class ArmApp:
                 writer.grab_frame()
 
         self.canvas.draw_idle()
-        self.status_var.set(f"Saved to {path}")
-        print(f"Saved {path}")
-
+        self.show_status(f"Saved to {path}")
 
     def solve_and_apply(self, target):
         """
@@ -396,11 +425,12 @@ class ArmApp:
         angles = self.solver.solve(self.arm, target)
         
         if angles is None:
-            print(f"Target unreachable at ({target[0]:.3f},{target[1]:.3f})")
+            self.status_var(f"Target unreachable at ({target[0]:.3f},{target[1]:.3f})")
             self.view.set_target(target,reachable=False)
             self.view.set_ghost(None)
             self.canvas.draw_idle()
             return False
+        self.show_status("")
 
         self.view.set_target(target,reachable=True)
         if len(self.arm.links) == 2 and self.ghost_var.get():
@@ -427,10 +457,19 @@ class ArmApp:
         """
         points = self.path_points()
 
+        # check if Cartesian
         if self.cartesian_var.get():
             self.view.set_path(points, self.cartesian_reachable())
         else:
-            self.view.set_path(points)
+            if points is not None:                                                      # arc worked
+                self.last_arc = points      # save last good arc
+                self.view.set_path(points)
+            elif self.last_arc is not None:                                             # arc failed but there was a good one before
+                self.view.set_path(self.last_arc,reachable=False)
+            elif self.start_target is not None and self.end_target is not None:         # arc failed and never had a good one
+                self.view.set_path(np.array([self.start_target, self.end_target]),reachable=False)
+            else:
+                self.view.set_path(None)
 
     def sync_sliders_from_arm(self):
         """
@@ -464,6 +503,13 @@ class ArmApp:
         self.arm.set_lengths(length_list)
         self.view.setup_axes()
         self.redraw_from_arm()
+
+    def show_status(self, message):
+        """
+        Helper to display status for errors, warnings, other information
+        """
+        self.status_var.set(f"{message}")
+        print(f"{message}")
 
     def run(self):
         """
