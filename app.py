@@ -52,6 +52,7 @@ class ArmApp:
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)   # run on_close when the window's X is clicked
         self.build_canvas(self.root)
         self.build_controls(self.root)
+        self.root.resizable(False, False)   # fixed size: no dragging the edges, maximize button greyed out
 
     def set_icon(self):
         """
@@ -94,7 +95,10 @@ class ArmApp:
         Create one tk.Scale row per link ordered in a list with angle and length sliders
         """
         self.controls_frame = tk.Frame(master=parent)
-        self.controls_frame.pack(side=tk.BOTTOM,fill=tk.X)
+        self.controls_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(12, 8))   # (top, bottom) gap; top keeps +Y off the plot
+        # share spare width evenly between the 6 columns instead of leaving it all on the right
+        for column in range(6):
+            self.controls_frame.columnconfigure(column, weight=1)
         self.angle_sliders = []
         self.length_sliders = []
 
