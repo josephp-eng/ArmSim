@@ -134,14 +134,27 @@ class ArmApp:
         # manual move frame
         self.jog_frame = tk.Frame(master=self.controls_frame)
         self.jog_frame.grid(row=0, rowspan=len(self.arm.links), column=3, columnspan=3, padx=20)
-        jog_x_r = tk.Button(self.jog_frame, text="+X", command=lambda: self.jog(0.1, 0))
+        # hand position read out
+        self.hand_readout = tk.StringVar(value="")
+        hand_label = tk.Label(self.jog_frame, textvariable=self.hand_readout, anchor="w")
+        hand_label.grid(row=3, column=0, columnspan=3, sticky="w", padx=5)
+        # jog buttons
+        jog_x_r = tk.Button(self.jog_frame, text="+X", command=lambda: self.jog(1, 0))
         jog_x_r.grid(row=1, column=2)
-        jog_x_l = tk.Button(self.jog_frame, text="-X", command=lambda: self.jog(-0.1, 0))
+        jog_x_l = tk.Button(self.jog_frame, text="-X", command=lambda: self.jog(-1, 0))
         jog_x_l.grid(row=1, column=0)
-        jog_y_up = tk.Button(self.jog_frame, text="+Y", command=lambda: self.jog(0, 0.1))
+        jog_y_up = tk.Button(self.jog_frame, text="+Y", command=lambda: self.jog(0, 1))
         jog_y_up.grid(row=0, column=1)
-        jog_y_down = tk.Button(self.jog_frame, text="-Y", command=lambda: self.jog(0, -0.1))
+        jog_y_down = tk.Button(self.jog_frame, text="-Y", command=lambda: self.jog(0, -1))
         jog_y_down.grid(row=2, column=1)
+        # step size
+        self.jog_step = tk.Spinbox(self.jog_frame, values=(0.1, 0.01, 0.05, 0.25), width=5, state="readonly")
+        self.jog_step.grid(row=4, column=0, columnspan=3, sticky="w", padx=5)
+        # setpoints
+        set_start_btn = tk.Button(self.jog_frame, text="Set Start", command=lambda: self.set_point("start"))
+        set_start_btn.grid(row=5, column=0, sticky="w", padx=5)
+        set_end_btn = tk.Button(self.jog_frame, text="Set End", command=lambda: self.set_point("end"))
+        set_end_btn.grid(row=5, column=2, sticky="w", padx=5)
 
     def on_click(self, event):
         """
@@ -163,7 +176,7 @@ class ArmApp:
         if reachable:
             self.start_target = self.end_target
             self.end_target = target
-
+            self.view.set_end(self.end_target)
             self.view.set_start(self.start_target)  
             self.refresh_path()
             self.canvas.draw_idle()
@@ -221,16 +234,41 @@ class ArmApp:
 
     def jog(self, dx, dy):
         """
-        Allow for manual jog move of end effector position in X,Y
+        Allow for manual jog move of end effector position in X,Y. Designed for direction +1, -1, 0
         """
         if self.playing:
             self.show_status("Can't jog: already playing animation")
             return None
-
-        hand_pos = self.arm.end_effector()
-        target = hand_pos + np.array([dx,dy])
+        current_step = float(self.jog_step.get())   # set jog step size
+        hand_pos = self.arm.end_effector()          # hand position
+        target = hand_pos + np.array([current_step*dx,current_step*dy])
         if self.solve_and_apply(target):
             self.last_target = target
+
+    def set_point(self, which):
+        """
+        Allow manual placement of IK travel points with button press. Which = point type
+        """
+        if self.playing:
+            self.show_status("Can't set: already playing animation")
+            return None
+
+        hand = self.arm.end_effector()
+        hand_x = float(hand[0])
+        hand_y = float(hand[1])
+
+        if which == "start":
+            self.start_target = hand_x, hand_y
+            self.show_status(f"Start set at ({hand_x:.2f},{hand_y:.2f})")
+            self.view.set_start(self.start_target)
+        else:
+            self.end_target = hand_x, hand_y
+            self.show_status(f"End set at ({hand_x:.2f},{hand_y:.2f})")
+            self.view.set_end(self.end_target)
+            self.last_target = self.end_target
+
+        self.refresh_path()
+        self.canvas.draw_idle()
 
     def prepare_sweep(self):
         """
@@ -252,9 +290,16 @@ class ArmApp:
 
         self.start_array, self.delta = plan
         self.ghost_start, self.ghost_delta = self.plan_joint_sweep(self.ghost_solver)
+        # turn the ghost the same way round as the arm: near 180 degrees the two plans could
+        # otherwise pick opposite directions and the ghost would sweep across the far side
+        diff = self.ghost_delta - self.delta
+        diff = (diff + np.pi) % (2 * np.pi) - np.pi     # wrap the difference, not the delta
+        self.ghost_delta = self.delta + diff
         
         self.start_point = np.array(self.start_target)
         self.end_point = np.array(self.end_target)
+
+        self.last_target = self.end_target
 
         return True
 
@@ -425,14 +470,13 @@ class ArmApp:
         angles = self.solver.solve(self.arm, target)
         
         if angles is None:
-            self.status_var(f"Target unreachable at ({target[0]:.3f},{target[1]:.3f})")
+            self.show_status(f"Target unreachable at ({target[0]:.3f},{target[1]:.3f})")
             self.view.set_target(target,reachable=False)
             self.view.set_ghost(None)
             self.canvas.draw_idle()
             return False
         self.show_status("")
 
-        self.view.set_target(target,reachable=True)
         if len(self.arm.links) == 2 and self.ghost_var.get():
             ghost_angles = self.ghost_solver.solve(self.arm, target)
             self.view.set_ghost(self.arm.positions_for(ghost_angles))
@@ -440,6 +484,7 @@ class ArmApp:
             self.view.set_ghost(None)
 
         self.arm.set_angles(angles)
+        self.view.set_target(None)
         self.sync_sliders_from_arm()
         self.redraw_from_arm()
         return True
@@ -448,6 +493,10 @@ class ArmApp:
         """
         Draw the current arm pose, not reading from sliders
         """
+        # hand readout
+        hand = self.arm.end_effector()
+        self.hand_readout.set(f"X: {hand[0]:.2f} Y: {hand[1]:.2f}")
+        # update
         self.view.update()
         self.canvas.draw_idle()
 

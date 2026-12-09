@@ -16,6 +16,7 @@ class ArmView:
         self.outer_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.reach(), fill=False, edgecolor='lightgray', linestyle='--'))
         self.inner_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.min_reach(), fill=False, edgecolor='lightgray', linestyle='--'))
         self.path_line = self.ax.plot([], [], ':', color='gray')[0]
+        self.end_marker = self.ax.plot([], [], 'kx', markerfacecolor='none', markersize=10)[0]
         self.setup_axes()
         self.update()
 
@@ -31,10 +32,13 @@ class ArmView:
         self.ax.grid(True)              # show grid
         self.ax.set_title('Arm View')
 
-    def set_target(self, point, reachable):
+    def set_target(self, point, reachable=True):
         """
-        Move the target marker to point (x,y) and color by whether arm can reach it
+        Move the target marker to point (x,y) and color by whether arm can reach it, or hide it if point is None
         """
+        if point is None:
+            self.target_marker.set_data([], [])
+            return
         x, y = point
         self.target_marker.set_data([x],[y])
         if reachable:
@@ -63,6 +67,16 @@ class ArmView:
             x, y = point
             self.start_marker.set_data([x],[y])
 
+    def set_end(self, point):
+        """
+        Set end point to sweep IK to, or hide it if point is None
+        """
+        if point is None:
+            self.end_marker.set_data([],[])
+        else:
+            x, y = point
+            self.end_marker.set_data([x],[y])
+
     def set_path(self, points, reachable=True):
         """
         Draws through a list of points, gray if reachable and red if unreachable
@@ -85,6 +99,7 @@ class ArmView:
         """
         self.target_marker.set_data([], [])
         self.set_start(None)
+        self.set_end(None)
         self.set_path(None)
         self.set_ghost(None)
         
