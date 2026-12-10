@@ -613,11 +613,9 @@ class ArmApp:
         self.pingpong_mode = True
         self.total_frames = 2 * self.n_frames
 
-        # save in the user's Pictures folder, not wherever the app was started from
-        # (a packaged .exe may run from a temp folder that is deleted on exit)
         export_dir = Path.home() / "Pictures" / "ArmSim"
         export_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")   # no colons: not allowed in Windows filenames
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         path = export_dir / f"sweep_{stamp}.gif"
 
         # the loop below blocks Tk, so force the status text to paint before it starts
@@ -682,7 +680,7 @@ class ArmApp:
             self.view.set_path(points, self.cartesian_reachable())
         else:
             if points is not None:                                                      # arc worked
-                self.last_arc = points      # save last good arc
+                self.last_arc = points                                                  # save last good arc
                 self.view.set_path(points)
             elif self.last_arc is not None:                                             # arc failed but there was a good one before
                 self.view.set_path(self.last_arc,reachable=False)
@@ -701,7 +699,7 @@ class ArmApp:
         for slider, angle in zip(self.angle_sliders, angles):
             deg = np.degrees(angle)
             deg = (deg + 180) % 360 - 180   # wrap radians to degrees [-180, 180)
-            # a greyed-out (Animate mode) slider ignores set(), so enable it just long enough to move it
+
             state = slider.cget("state")
             slider.config(state="normal")
             slider.set(deg)
