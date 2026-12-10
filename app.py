@@ -185,8 +185,11 @@ class ArmApp:
 
         # status text, on its own row under the mode (export progress and save location)
         self.status_var = tk.StringVar(value="Manual mode: click the plot or jog to set Start and End, then switch to Animate to play or export")
-        status_label = tk.Label(self.controls_frame, textvariable=self.status_var, anchor="w")
-        status_label.grid(row=len(self.arm.links) + 2, column=0, columnspan=6, sticky="w", padx=5)
+        # width=1 + sticky="ew": the label always fills the whole row, whatever the text length.
+        # A label that shrinks to fit short text leaves the old longer text unerased while the export
+        # loop blocks Tk, and one that grows to fit long text would push the fixed-size window wider
+        status_label = tk.Label(self.controls_frame, textvariable=self.status_var, anchor="w", width=1)
+        status_label.grid(row=len(self.arm.links) + 2, column=0, columnspan=6, sticky="ew", padx=5)
 
         # manual move frame
         self.jog_frame = tk.Frame(master=self.controls_frame)
@@ -629,7 +632,7 @@ class ArmApp:
                 writer.grab_frame()
 
         self.canvas.draw_idle()
-        self.show_status(f"Saved to {path}")
+        self.show_status(f"Saved {path.name} to Pictures\\ArmSim")   # short enough to fit the status line
 
     def solve_and_apply(self, target):
         """
