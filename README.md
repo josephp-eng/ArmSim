@@ -18,7 +18,13 @@ A 2-link planar robot arm simulator. Move the arm by hand, click a target and le
 - **Smooth motion:** sweeps ease in and out instead of starting and stopping abruptly.
 - **GIF export:** writes a back-and-forth (ping-pong) loop to `Pictures/ArmSim/`.
 
-## Running it
+## Download (Windows)
+
+**[Download ArmSim.exe](https://github.com/josephp-eng/ArmSim/releases/latest/download/ArmSim.exe)**: no Python needed, just run it. You can also browse all versions on the [Releases page](https://github.com/josephp-eng/ArmSim/releases).
+
+The .exe isn't code-signed, so the first time you run it Windows may show "Windows protected your PC". Click **More info**, then **Run anyway**. The first launch takes a few seconds while it unpacks.
+
+## Running from source
 
 Needs Python 3 with Tkinter (included with the standard Windows/macOS installers), plus:
 
