@@ -1,6 +1,8 @@
 import numpy as np
 from matplotlib.figure import Figure
-from matplotlib.patches import Circle
+from matplotlib.patches import Circle, Wedge
+
+CAUTION_COLOR = '#ff9f1c'      # amber: near a singularity
 
 class ArmView:
     """
@@ -28,6 +30,15 @@ class ArmView:
         # path preview: good segments in gray, impossible ones in red (two lines, segments split by NaN gaps)
         self.path_line = self.ax.plot([], [], ':', color='gray', zorder=1)[0]
         self.bad_path_line = self.ax.plot([], [], ':', color='red', zorder=1)[0]
+        # stretches of a straight-line path that pass near a singularity, drawn over the gray path
+        self.caution_path_line = self.ax.plot([], [], '-', color=CAUTION_COLOR, linewidth=2.5, zorder=1.5)[0]
+        # caution zone near singularities: a faint amber band inside the outer ring and one outside the inner ring.
+        # caution_margin (degrees) is set by the app; None hides the bands
+        self.caution_margin = None
+        self.outer_band = self.ax.add_patch(Wedge(self.arm.base, 0, 0, 360, width=0, color=CAUTION_COLOR, alpha=0.25, linewidth=0, zorder=0))
+        self.inner_band = self.ax.add_patch(Wedge(self.arm.base, 0, 0, 360, width=0, color=CAUTION_COLOR, alpha=0.25, linewidth=0, zorder=0))
+        # where a straight-line move stopped with a singularity alarm
+        self.alarm_marker = self.ax.plot([], [], '^', markersize=13, markerfacecolor=CAUTION_COLOR, markeredgecolor='k', markeredgewidth=1.5, zorder=7)[0]
         # faint dotted line: the route the ghost's hand takes in a joint sweep (differs from the arm's when lengths differ)
         self.ghost_path_line = self.ax.plot([], [], ':', color='C0', alpha=0.5, zorder=1)[0]
         self.setup_axes()
@@ -97,15 +108,15 @@ class ArmView:
 
     def set_path(self, segments):
         """
-        Draw the path preview from a list of (points, reachable) segments: gray if reachable, red if not.
-        None or an empty list hides it
+        Draw the path preview from a list of (points, kind) pieces, kind being "ok" (gray), "bad" (red: can't be done)
+        or "caution" (amber: passes near a singularity). None or an empty list hides it
         """
-        good, bad = [], []
-        for points, reachable in (segments or []):
-            target = good if reachable else bad
-            target.append(np.asarray(points, dtype=float))
-            target.append(np.array([[np.nan, np.nan]]))     # NaN = gap, so segments aren't joined
-        for line, parts in ((self.path_line, good), (self.bad_path_line, bad)):
+        parts_by_kind = {"ok": [], "bad": [], "caution": []}
+        for points, kind in (segments or []):
+            parts_by_kind[kind].append(np.asarray(points, dtype=float))
+            parts_by_kind[kind].append(np.array([[np.nan, np.nan]]))     # NaN = gap, so pieces aren't joined
+        for line, parts in ((self.path_line, parts_by_kind["ok"]), (self.bad_path_line, parts_by_kind["bad"]),
+                            (self.caution_path_line, parts_by_kind["caution"])):
             if parts:
                 pts = np.vstack(parts)
                 line.set_data(pts[:, 0], pts[:, 1])
@@ -121,6 +132,31 @@ class ArmView:
         else:
             self.ghost_path_line.set_data(points[:,0], points[:,1])
 
+    def set_alarm(self, point):
+        """
+        Mark where a move stopped with a singularity alarm, or hide the mark if point is None
+        """
+        if point is None:
+            self.alarm_marker.set_data([], [])
+        else:
+            self.alarm_marker.set_data([point[0]], [point[1]])
+
+    def update_caution_bands(self):
+        """
+        Size the amber bands from the arm's lengths: from each reach ring in to where the margin reaches caution_margin
+        """
+        radii = None if self.caution_margin is None else self.arm.caution_radii(self.caution_margin)
+        if radii is None:
+            for band in (self.outer_band, self.inner_band):
+                band.set_radius(0)
+                band.set_width(0)
+            return
+        inner, outer = radii
+        self.outer_band.set_radius(self.arm.reach())
+        self.outer_band.set_width(self.arm.reach() - outer)
+        self.inner_band.set_radius(inner)
+        self.inner_band.set_width(inner - self.arm.min_reach())
+
     def clear_points(self):
         """
         Hide the target, the taught points, the path lines and the ghost
@@ -128,6 +164,7 @@ class ArmView:
         self.target_marker.set_data([], [])
         self.set_points([])
         self.set_path(None)
+        self.set_alarm(None)
         self.set_ghost(None)
         self.set_ghost_path(None)
         
@@ -142,3 +179,4 @@ class ArmView:
         self.joints.set_data(xs, ys)   # joint circles sit on the same points
         self.outer_reach.set_radius(self.arm.reach())
         self.inner_reach.set_radius(self.arm.min_reach())
+        self.update_caution_bands()

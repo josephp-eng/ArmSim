@@ -33,6 +33,11 @@ class ArmApp:
         self.view = ArmView(arm)
         self.solver = IKSolver()
         self.ghost_solver = IKSolver(elbow_choice=-1)   # elbow position, opposite current 2-link IK elbow
+        # singularity zones, as the elbow's distance in degrees from straight (0) or fully folded (180)
+        self.caution_margin = 15                        # inside this: amber band, orange path, alarm on straight-line moves
+        self.danger_margin = 5                          # inside this: the meter turns red
+        self.view.caution_margin = self.caution_margin
+        self.view.update_caution_bands()
         # taught path: P1 -> P2 -> P3 ...
         self.last_target = None
         self.points = []                                # taught (x, y) points, in path order
@@ -225,6 +230,19 @@ class ArmApp:
         self.hand_readout = tk.StringVar(value="")
         hand_label = tk.Label(self.jog_frame, textvariable=self.hand_readout, anchor="w")
         hand_label.grid(row=3, column=0, columnspan=3, padx=5)      # no sticky: centred under the pad
+        # singularity meter: a bar that shrinks and changes color as the elbow nears straight or fully folded
+        if len(self.arm.links) == 2:
+            meter_frame = tk.Frame(self.jog_frame)
+            meter_frame.grid(row=4, column=0, columnspan=4, pady=(2, 4))
+            tk.Label(meter_frame, text="Singularity").pack(side=tk.LEFT)
+            self.meter = tk.Canvas(meter_frame, width=90, height=10, highlightthickness=1,
+                                   highlightbackground="gray60", bg="white")
+            self.meter.pack(side=tk.LEFT, padx=4)
+            self.meter_bar = self.meter.create_rectangle(0, 0, 0, 10, width=0)
+            self.meter_text = tk.StringVar(value="")
+            tk.Label(meter_frame, textvariable=self.meter_text, width=4, anchor="w").pack(side=tk.LEFT)
+        else:
+            self.meter = None
         # jog buttons
         jog_x_r = tk.Button(self.jog_frame, text="+X", command=lambda: self.jog(1, 0))
         jog_x_r.grid(row=1, column=2)
@@ -442,6 +460,7 @@ class ArmApp:
         """
         self.refresh_point_list()
         self.view.set_points(self.points, self.selected)
+        self.view.set_alarm(None)           # an old alarm spot no longer applies to the edited path
         self.refresh_path()
         self.canvas.draw_idle()
 
@@ -536,6 +555,12 @@ class ArmApp:
                     return False
         self.play_cartesian = self.cartesian_var.get()
 
+        # straight-line segments that pass near a singularity: allowed, but the arm will alarm-stop there
+        self.caution_segments = []
+        if self.play_cartesian:
+            self.caution_segments = [k for k in range(len(self.points) - 1)
+                                     if self.cartesian_caution_runs(self.points[k], self.points[k + 1])]
+
         arm_plan = self.plan_path(self.solver)
         ghost_plan = None
         if len(self.arm.links) == 2:
@@ -552,6 +577,10 @@ class ArmApp:
             })
 
         self.last_target = self.points[-1]
+        if self.caution_segments:
+            k = self.caution_segments[0]
+            self.show_status(f"Warning: P{k + 1} to P{k + 2} passes near a singularity. "
+                             "The arm will stop there with an alarm")
         return True
 
     def on_play(self):
@@ -561,6 +590,7 @@ class ArmApp:
         if not self.prepare_sweep():
             return
 
+        self.view.set_alarm(None)
         self.playing = True
         for widget in self.motion_widgets:      # toggling these mid-sweep makes the arm jump
             self.set_enabled(widget, False)
@@ -664,25 +694,61 @@ class ArmApp:
 
     def path_segments(self):
         """
-        Path preview: one (points, reachable) entry per segment, for view.set_path
+        Path preview for view.set_path: (points, kind) pieces, kind "ok" (gray), "bad" (red: can't be done)
+        or "caution" (amber: the stretch of a straight line that passes near a singularity)
         """
         segments = []
         for k in range(len(self.points) - 1):
             a, b = self.points[k], self.points[k + 1]
             if self.cartesian_var.get():
-                segments.append((np.array([a, b]), self.cartesian_reachable(a, b)))
+                if not self.cartesian_reachable(a, b):
+                    segments.append((np.array([a, b]), "bad"))
+                    continue
+                segments.append((np.array([a, b]), "ok"))
+                for run in self.cartesian_caution_runs(a, b):       # drawn over the gray line
+                    segments.append((run, "caution"))
                 continue
 
+            # joint moves pass through singular poses without trouble: the joints just turn at their steady rate
             plan = self.plan_joint_sweep(self.solver, a, b)
             if plan is not None:                                    # arc worked: draw it and remember it
                 arc = self.sweep_points(*plan)
                 self.last_arcs[(a, b)] = arc
-                segments.append((arc, True))
+                segments.append((arc, "ok"))
             elif (a, b) in self.last_arcs:                          # arc failed but there was a good one before
-                segments.append((self.last_arcs[(a, b)], False))
+                segments.append((self.last_arcs[(a, b)], "bad"))
             else:                                                   # arc failed and never had a good one
-                segments.append((np.array([a, b]), False))
+                segments.append((np.array([a, b]), "bad"))
         return segments
+
+    def cartesian_caution_runs(self, a, b):
+        """
+        Stretches of the straight line a -> b where the arm would be inside the singularity caution zone,
+        as a list of point arrays (empty if the line stays clear). Samples one point per frame.
+        Both elbow solutions have the same margin, so the elbow choice doesn't matter here
+        """
+        if len(self.arm.links) != 2:
+            return []
+        a, b = np.array(a), np.array(b)
+        samples = [a + t * (b - a) for t in np.linspace(0, 1, self.n_frames)]
+        inside = []
+        for point in samples:
+            angles = self.solver.solve(self.arm, point)
+            inside.append(angles is not None and self.arm.singularity_margin(angles) < self.caution_margin)
+
+        runs = []
+        k = 0
+        while k < len(samples):
+            if not inside[k]:
+                k += 1
+                continue
+            first = k
+            while k < len(samples) and inside[k]:
+                k += 1
+            # widen by one sample each side so even a single in-zone sample draws as a visible stretch
+            lo, hi = max(first - 1, 0), min(k, len(samples) - 1)
+            runs.append(np.array(samples[lo:hi + 1]))
+        return runs
 
     def animate_frame(self, i):
         """
@@ -704,6 +770,12 @@ class ArmApp:
             point = seg["a"] + t * (seg["b"] - seg["a"])
             angles = self.solver.solve(self.arm, point)
             ghost_angles = self.ghost_solver.solve(self.arm, point)
+            # like a real robot: a straight-line move that reaches the caution zone stops with an alarm.
+            # Not checked on the segment's own end frames, so the alarm comes from moving, not from standing at a point
+            margin = self.arm.singularity_margin(angles)
+            if margin is not None and margin < self.caution_margin and 0 < local < self.n_frames - 1:
+                self.singularity_alarm(point, angles, k, margin)
+                return
         else:
             angles = seg["start"] + t * seg["delta"]
             ghost_angles = None
@@ -724,6 +796,24 @@ class ArmApp:
             for widget in self.motion_widgets:          # sweep over: unlock elbow, ghost, Cartesian
                 self.set_enabled(widget, True)
 
+    def singularity_alarm(self, point, angles, k, margin):
+        """
+        Stop a straight-line sweep where it entered the caution zone, mark the spot and explain
+        """
+        if self.anim is not None and self.anim.event_source is not None:
+            self.anim.event_source.stop()
+        self.arm.set_angles(angles)
+        self.view.set_ghost(None)
+        self.view.set_alarm(point)
+        self.last_target = (float(point[0]), float(point[1]))
+        self.playing = False
+        self.sync_sliders_from_arm()
+        for widget in self.motion_widgets:
+            self.set_enabled(widget, True)
+        self.redraw_from_arm()
+        self.show_status(f"SINGULARITY ALARM between P{k + 1} and P{k + 2}: elbow {margin:.0f}° from straight/folded. "
+                         "Use joint moves or move the points")
+
     def ease(self, t):
         """
         Apply cubic smoothstep ease-in-out
@@ -735,6 +825,11 @@ class ArmApp:
         Click event for export to GIF: write the path out and back (P1 -> last -> P1) to Pictures/ArmSim
         """
         if not self.prepare_sweep():
+            return
+        if self.caution_segments:
+            k = self.caution_segments[0]
+            self.show_status(f"Can't export: P{k + 1} to P{k + 2} would stop with a singularity alarm. "
+                             "Use joint moves or move the points")
             return
 
         self.total_frames = 2 * len(self.segments) * self.n_frames     # twice the path: out and back
@@ -792,9 +887,29 @@ class ArmApp:
         # hand readout
         hand = self.arm.end_effector()
         self.hand_readout.set(f"X: {hand[0]:.2f} Y: {hand[1]:.2f}")
+        self.update_meter()
         # update
         self.view.update()
         self.canvas.draw_idle()
+
+    def update_meter(self):
+        """
+        Singularity meter: bar length = elbow's margin from singular (full bar at 90 degrees),
+        green when clear, amber inside the caution zone, red when very close
+        """
+        if self.meter is None:
+            return
+        margin = self.arm.singularity_margin()
+        if margin < self.danger_margin:
+            color = "#d62728"
+        elif margin < self.caution_margin:
+            color = "#ff9f1c"
+        else:
+            color = "#2ca02c"
+        width = int(self.meter.cget("width"))
+        self.meter.coords(self.meter_bar, 0, 0, max(2, width * margin / 90), 11)   # keep a sliver visible at 0
+        self.meter.itemconfig(self.meter_bar, fill=color)
+        self.meter_text.set(f"{margin:.0f}°")
 
     def refresh_path(self):
         """

@@ -16,6 +16,7 @@ A 2-link planar robot arm simulator. Move the arm by hand, click a target and le
   - *Cartesian*: the hand moves in a straight line, solving IK on every frame.
 - **Path preview:** a dotted line shows the route before you play it. It turns red when the sweep can't be done (for example, a straight line that crosses the unreachable zone near the base).
 - **Smooth motion:** sweeps ease in and out instead of starting and stopping abruptly.
+- **Singularity warnings:** a live meter shows how close the elbow is to straight or fully folded, and the zones near them are shaded amber on the plot. A straight-line segment that passes through a zone is drawn orange. If you play it anyway, the arm stops there with a singularity alarm, like an industrial robot. Joint moves pass through without trouble.
 - **GIF export:** writes the path out and back (P1 → … → last → … → P1) as a loop to `Pictures/ArmSim/`.
 
 ## Download (Windows)
@@ -126,6 +127,24 @@ p(t) = A + t\,(B - A)
 
 IK is solved again at every frame for $p(t)$. Before playing, the app samples the line (one point per frame) and refuses the sweep, naming the segment, if any point falls outside the reach ring or inside the hole. That segment is drawn red in the preview.
 
+### Singularities
+
+The arm is *singular* when the elbow is straight ($\theta_2 = 0°$) or fully folded ($\theta_2 = 180°$). The Jacobian, the matrix that turns joint speeds into hand speed, then has determinant
+
+```math
+\det J = L_1 L_2 \sin\theta_2 = 0
+```
+
+so there is a direction the hand can't move in, however fast the joints turn. Near those poses, a straight-line move needs very fast joint motion.
+
+The app measures closeness as the elbow's distance in degrees from 0° or 180° (the meter, 0–90°). Inside 15° counts as the caution zone. The zone's edges on the plot come from the law of cosines,
+
+```math
+d = \sqrt{L_1^2 + L_2^2 + 2 L_1 L_2 \cos\theta_2}
+```
+
+evaluated at $\theta_2 = 15°$ (outer edge) and $165°$ (inner edge). The outer band is much thinner than the inner one: near full stretch, $\cos\theta_2$ is almost flat, so the hand's distance barely changes even as the elbow bends noticeably.
+
 ### Easing
 
 A plain $t$ starts and stops abruptly. Each frame's $t$ is passed through a cubic smoothstep first:
@@ -205,5 +224,6 @@ Export runs the same frames forward and then backward, retracing the path to P1,
 
 ## Future plans
 
-- **Singularity demo:** warn when the arm or a straight-line path gets close to a singularity (full stretch or full fold), and stop with an alarm like a real robot.
+- **Smart solver (optional toggle):** get through singularities smoothly instead of alarming, by slowing the sweep down near them or using a damped least squares solver.
+- **Physics monitoring:** joint velocities, the Jacobian, forces and torques, and link masses.
 - **3+ links:** an iterative IK solver (such as CCD) for arms with more than two links. The 2-link math stays as the fast exact path. This will also need a scrollable control panel, since each link adds a row of sliders. The elbow flip and ghost only make sense for 2 links.

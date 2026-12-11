@@ -128,3 +128,31 @@ class Arm:
         current_pos = self.joint_positions()
         self.set_angles(saved_angles)
         return current_pos
+
+    def singularity_margin(self, angles=None):
+        """
+        How far a 2-link arm is from a singularity, in degrees (0 = singular, 90 = as far away as possible).
+        The arm is singular when the elbow is straight (0) or fully folded (180), where the Jacobian's
+        determinant L1*L2*sin(theta2) is zero and the hand can't move along the arm's line.
+        Uses the arm's current angles, or the given ones. None if the arm isn't 2-link
+        """
+        if len(self.links) != 2:
+            return None
+        if angles is None:
+            angles = self.get_angles()
+        elbow = (np.degrees(angles[1]) + 180) % 360 - 180      # wrap to [-180, 180)
+        elbow = abs(elbow)                                      # bend either way counts the same
+        return min(elbow, 180 - elbow)
+
+    def caution_radii(self, margin):
+        """
+        Hand distances from the base where a 2-link arm's singularity margin equals margin (degrees):
+        returns (inner, outer). Closer to the base than inner, or farther than outer, is inside the caution zone.
+        Law of cosines: d^2 = L1^2 + L2^2 + 2*L1*L2*cos(theta2). None if the arm isn't 2-link
+        """
+        if len(self.links) != 2:
+            return None
+        l1, l2 = self.get_lengths()
+        def distance(elbow_deg):
+            return np.sqrt(l1**2 + l2**2 + 2 * l1 * l2 * np.cos(np.radians(elbow_deg)))
+        return distance(180 - margin), distance(margin)
