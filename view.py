@@ -1,3 +1,4 @@
+import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 
@@ -18,11 +19,15 @@ class ArmView:
         self.joints = self.ax.plot([], [], 'o', markersize=7, markerfacecolor='white', markeredgecolor='#1a3d5c', markeredgewidth=2, zorder=4)[0]
         self.ghost = self.ax.plot([], [], '-', color='C0', linewidth=9, solid_capstyle='round', alpha=0.25, zorder=2)[0]
         self.target_marker = self.ax.plot([], [], 'rx', markersize=10, markeredgewidth=2, zorder=5)[0]
-        self.start_marker = self.ax.plot([], [], 'ko', markerfacecolor='none', markersize=10, markeredgewidth=2, zorder=5)[0]
+        # taught points: hollow black circles numbered 1, 2, 3...; the selected one is filled in blue
+        self.point_markers = self.ax.plot([], [], 'ko', markerfacecolor='none', markersize=10, markeredgewidth=2, zorder=5)[0]
+        self.selected_marker = self.ax.plot([], [], 'o', markerfacecolor='C0', markeredgecolor='k', markersize=10, markeredgewidth=2, zorder=6)[0]
+        self.point_labels = []          # one text number per point, rebuilt whenever the points change
         self.outer_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.reach(), fill=False, edgecolor='lightgray', linestyle='--'))
         self.inner_reach = self.ax.add_patch(Circle(self.arm.base, self.arm.min_reach(), fill=False, edgecolor='lightgray', linestyle='--'))
+        # path preview: good segments in gray, impossible ones in red (two lines, segments split by NaN gaps)
         self.path_line = self.ax.plot([], [], ':', color='gray', zorder=1)[0]
-        self.end_marker = self.ax.plot([], [], 'kx', markersize=10, markeredgewidth=2, zorder=5)[0]
+        self.bad_path_line = self.ax.plot([], [], ':', color='red', zorder=1)[0]
         # faint dotted line: the route the ghost's hand takes in a joint sweep (differs from the arm's when lengths differ)
         self.ghost_path_line = self.ax.plot([], [], ':', color='C0', alpha=0.5, zorder=1)[0]
         self.setup_axes()
@@ -65,41 +70,47 @@ class ArmView:
             ys = points[:,1]
             self.ghost.set_data(xs,ys)
 
-    def set_start(self, point):
+    def set_points(self, points, selected=None):
         """
-        Set start point to sweep IK from
+        Mark the taught points with their numbers, filling in the selected one (an index, or None)
         """
-        if point is None:
-            self.start_marker.set_data([],[])
-        else:
-            x, y = point
-            self.start_marker.set_data([x],[y])
+        for label in self.point_labels:
+            label.remove()
+        self.point_labels = []
 
-    def set_end(self, point):
-        """
-        Set end point to sweep IK to, or hide it if point is None
-        """
-        if point is None:
-            self.end_marker.set_data([],[])
-        else:
-            x, y = point
-            self.end_marker.set_data([x],[y])
+        if not points:
+            self.point_markers.set_data([], [])
+            self.selected_marker.set_data([], [])
+            return
 
-    def set_path(self, points, reachable=True):
-        """
-        Draws through a list of points, gray if reachable and red if unreachable
-        """
-        if points is None:
-            self.path_line.set_data([], [])
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        self.point_markers.set_data(xs, ys)
+        offset = 0.04 * self.arm.reach()        # number sits just up and right of its circle
+        for k, (x, y) in enumerate(points):
+            self.point_labels.append(self.ax.text(x + offset, y + offset, str(k + 1),
+                                                  fontsize=9, fontweight='bold', zorder=6))
+        if selected is None:
+            self.selected_marker.set_data([], [])
         else:
-            xs = points[:,0]
-            ys = points[:,1]
-            self.path_line.set_data(xs,ys)
+            self.selected_marker.set_data([xs[selected]], [ys[selected]])
 
-        if reachable:
-            self.path_line.set_color('gray')
-        else:
-            self.path_line.set_color('red')
+    def set_path(self, segments):
+        """
+        Draw the path preview from a list of (points, reachable) segments: gray if reachable, red if not.
+        None or an empty list hides it
+        """
+        good, bad = [], []
+        for points, reachable in (segments or []):
+            target = good if reachable else bad
+            target.append(np.asarray(points, dtype=float))
+            target.append(np.array([[np.nan, np.nan]]))     # NaN = gap, so segments aren't joined
+        for line, parts in ((self.path_line, good), (self.bad_path_line, bad)):
+            if parts:
+                pts = np.vstack(parts)
+                line.set_data(pts[:, 0], pts[:, 1])
+            else:
+                line.set_data([], [])
 
     def set_ghost_path(self, points):
         """
@@ -112,11 +123,10 @@ class ArmView:
 
     def clear_points(self):
         """
-        Hide the target, start marker, path line and ghost
+        Hide the target, the taught points, the path lines and the ghost
         """
         self.target_marker.set_data([], [])
-        self.set_start(None)
-        self.set_end(None)
+        self.set_points([])
         self.set_path(None)
         self.set_ghost(None)
         self.set_ghost_path(None)

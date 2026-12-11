@@ -1,6 +1,6 @@
 # ArmSim
 
-A 2-link planar robot arm simulator. Move the arm by hand, click a target and let inverse kinematics (IK) solve the joint angles, then sweep between two points and export the motion as a looping GIF.
+A 2-link planar robot arm simulator. Move the arm by hand, click a target and let inverse kinematics (IK) solve the joint angles, then teach a path of points and play it back or export it as a looping GIF.
 
 ![Sweep example](sweep.gif)
 
@@ -10,13 +10,13 @@ A 2-link planar robot arm simulator. Move the arm by hand, click a target and le
 - **Inverse kinematics:** click anywhere on the plot and the arm reaches for it. Unreachable targets show a red X.
 - **Elbow flip and ghost:** switch between the two elbow solutions, and optionally show the other one as a faint "ghost" arm.
 - **Jog pad:** nudge the hand in X/Y by a chosen step size, with a live X/Y readout.
-- **Start/End points:** set them by clicking the plot or with Set Start / Set End at the hand's current position.
+- **Teach a path:** build a list of points (P1 → P2 → P3 → …) by clicking the plot, or by jogging and pressing **Add point**. The Points panel lets you select a point (the arm moves to it), move it to the hand with **Update point**, reorder it with **Up**/**Down**, or **Delete** it. The arm stops briefly at each point, like a real robot's exact-stop moves.
 - **Two sweep types:**
   - *Joint space* (default): every joint turns at a steady rate. The hand follows a curve.
   - *Cartesian*: the hand moves in a straight line, solving IK on every frame.
 - **Path preview:** a dotted line shows the route before you play it. It turns red when the sweep can't be done (for example, a straight line that crosses the unreachable zone near the base).
 - **Smooth motion:** sweeps ease in and out instead of starting and stopping abruptly.
-- **GIF export:** writes a back-and-forth (ping-pong) loop to `Pictures/ArmSim/`.
+- **GIF export:** writes the path out and back (P1 → … → last → … → P1) as a loop to `Pictures/ArmSim/`.
 
 ## Download (Windows)
 
@@ -44,7 +44,7 @@ The app has two modes, picked at the bottom of the window:
 
 | Mode | What you can do |
 |---|---|
-| **Manual** (default) | Move the sliders, jog the hand, click the plot, set Start/End, clear points |
+| **Manual** (default) | Move the sliders, jog the hand, click the plot, add and edit points, clear points |
 | **Animate** | Play the sweep, export a GIF. The manual controls are locked so they can't fight the animation |
 
 Flip elbow, Show ghost and Cartesian Mode work in both modes, but they are locked while a sweep is playing. The status line at the bottom explains anything that is refused.
@@ -102,7 +102,7 @@ The shoulder angle is the direction to the target, corrected for how far the ben
 
 ### Joint-space sweep
 
-Solve IK at Start and at End, then find how far each joint has to turn:
+A path is played one segment at a time (P1 to P2, then P2 to P3, …). For each segment, solve IK at both ends, then find how far each joint has to turn:
 
 ```math
 \Delta = \theta_{end} - \theta_{start}
@@ -114,17 +114,17 @@ $\Delta$ is wrapped into $[-\pi, \pi)$, so each joint takes the short way around
 \theta(t) = \theta_{start} + t\,\Delta
 ```
 
-The joints move at a steady rate, so the hand traces a curve, not a straight line. The ghost's turn is wrapped relative to the arm's, so near 180° the two don't go opposite ways. Its curve can differ from the arm's when the links have different lengths, and it is shown as a faint blue dotted line.
+Each segment starts exactly where the previous one ended, so the joints never jump a full turn at a point. The joints move at a steady rate, so the hand traces a curve, not a straight line. The ghost's turn is wrapped relative to the arm's, so near 180° the two don't go opposite ways. Its curve can differ from the arm's when the links have different lengths, and it is shown as a faint blue dotted line.
 
 ### Cartesian sweep
 
-The hand moves along the straight line from point $A$ to point $B$:
+For each segment, the hand moves along the straight line from point $A$ to point $B$:
 
 ```math
 p(t) = A + t\,(B - A)
 ```
 
-IK is solved again at every frame for $p(t)$. Before playing, the app samples the line (one point per frame) and refuses the sweep if any point falls outside the reach ring or inside the hole.
+IK is solved again at every frame for $p(t)$. Before playing, the app samples the line (one point per frame) and refuses the sweep, naming the segment, if any point falls outside the reach ring or inside the hole. That segment is drawn red in the preview.
 
 ### Easing
 
@@ -174,23 +174,23 @@ flowchart TD
     E --> F{Reachable?}
     F -- no --> R[Red X at the point, arm stays put]
     F -- yes --> G[Move arm, sync sliders]
-    G --> H[Old End becomes Start, click becomes End]
-    H --> I[Redraw the path preview]
+    G --> H[Add the click as the next point]
+    H --> I[Redraw the point list and path preview]
 ```
 
 ### What happens when you press Play
 
 ```mermaid
 flowchart TD
-    P[Play] --> Q{Start and End set,<br/>and both reachable?}
-    Q -- no --> S1[Status: missing points or unreachable]
+    P[Play] --> Q{At least 2 points,<br/>all reachable?}
+    Q -- no --> S1[Status: too few points, or which one is unreachable]
     Q -- yes --> K{Cartesian Mode?}
-    K -- yes --> L{Every point on the<br/>straight line reachable?}
-    L -- no --> S2[Status: crosses min or max reach]
+    K -- yes --> L{Every straight<br/>segment reachable?}
+    L -- no --> S2[Status: which segment crosses min or max reach]
     L -- yes --> Plan
-    K -- no --> Plan[Plan: start angles + how far each joint turns<br/>shortest way around]
+    K -- no --> Plan[Plan each segment: start angles + how far<br/>each joint turns, shortest way around]
     Plan --> Lock[Lock elbow / ghost / Cartesian]
-    Lock --> Loop[Each frame: t goes 0 to 1, eased]
+    Lock --> Loop[Each frame: pick the segment,<br/>t goes 0 to 1 within it, eased]
     Loop --> Branch{Cartesian?}
     Branch -- yes --> CP[Point on the line at t, then IK]
     Branch -- no --> JP[Angles = start + t × change]
@@ -201,10 +201,9 @@ flowchart TD
     Last -- yes --> Done[Sync sliders, unlock controls]
 ```
 
-Export runs the same frames forward and then backward (ping-pong) and writes each one into the GIF instead of showing it live.
+Export runs the same frames forward and then backward, retracing the path to P1, and writes each one into the GIF instead of showing it live.
 
 ## Future plans
 
-- **Package as a Windows .exe** (PyInstaller, using `assets/icon.ico`).
-- **Teach mode:** a list of points (A → B → C → …) instead of only Start and End.
+- **Singularity demo:** warn when the arm or a straight-line path gets close to a singularity (full stretch or full fold), and stop with an alarm like a real robot.
 - **3+ links:** an iterative IK solver (such as CCD) for arms with more than two links. The 2-link math stays as the fast exact path. This will also need a scrollable control panel, since each link adds a row of sliders. The elbow flip and ghost only make sense for 2 links.

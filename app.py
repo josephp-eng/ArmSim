@@ -33,18 +33,18 @@ class ArmApp:
         self.view = ArmView(arm)
         self.solver = IKSolver()
         self.ghost_solver = IKSolver(elbow_choice=-1)   # elbow position, opposite current 2-link IK elbow
-        # IK move A to B
+        # taught path: P1 -> P2 -> P3 ...
         self.last_target = None
-        self.start_target = None
-        self.end_target = None
-        self.last_arc = None                            # last good arc
+        self.points = []                                # taught (x, y) points, in path order
+        self.selected = None                            # index of the point picked in the list, or None
+        self.last_arcs = {}                             # last good joint arc per segment, keyed by its two points
+        self.segments = []                              # sweep plan per segment, built by prepare_sweep
         # animation playing
         self.playing = False                            # playing status
         self.anim = None                                # holds FuncAnimation for player
         self.n_frames = 60                              # number of frames to divide one sweep
         # export settings
-        self.pingpong_mode = False                      # ping pong (gif) status
-        self.total_frames = self.n_frames               # total frames (will be doubled with ping pong)
+        self.total_frames = self.n_frames               # frames in the current sweep (doubled for export's return trip)
         # setup Tk app
         self.root = tk.Tk()
         self.root.title("ArmSim")
@@ -85,10 +85,37 @@ class ArmApp:
         """
         Wrap self.view.fig in FigureCanvasTkAgg
         """
-        self.canvas = FigureCanvasTkAgg(self.view.fig, master=parent)
+        # plot on the left, taught-points panel on the right
+        self.top_frame = tk.Frame(master=parent)
+        self.top_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.canvas = FigureCanvasTkAgg(self.view.fig, master=self.top_frame)
         self.canvas.draw()
-        self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.canvas.get_tk_widget().pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.canvas.mpl_connect('button_press_event', self.on_click)
+        self.build_points_panel(self.top_frame)
+
+    def build_points_panel(self, parent):
+        """
+        List of taught points with buttons to reorder and delete them
+        """
+        panel = tk.Frame(master=parent)
+        panel.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 12), pady=12)
+        tk.Label(panel, text="Points", font=("TkDefaultFont", 10, "bold")).pack(anchor="w")
+        # exportselection=False: clicking elsewhere (e.g. the Step box) doesn't clear the list's selection
+        self.point_list = tk.Listbox(panel, width=18, height=14, exportselection=False,
+                                     activestyle="none", font=("Consolas", 10))
+        self.point_list.pack(fill=tk.Y, expand=True)
+        self.point_list.bind("<<ListboxSelect>>", self.on_point_select)
+
+        buttons = tk.Frame(panel)
+        buttons.pack(fill=tk.X, pady=(6, 0))
+        self.up_btn = tk.Button(buttons, text="Up", width=5, command=lambda: self.move_point(-1))
+        self.up_btn.pack(side=tk.LEFT)
+        self.down_btn = tk.Button(buttons, text="Down", width=5, command=lambda: self.move_point(1))
+        self.down_btn.pack(side=tk.LEFT, padx=4)
+        self.delete_btn = tk.Button(buttons, text="Delete", width=6, command=self.delete_point)
+        self.delete_btn.pack(side=tk.LEFT)
+        self.panel_widgets = [self.point_list, self.up_btn, self.down_btn, self.delete_btn]
 
     def build_controls(self, parent):
         """
@@ -184,7 +211,7 @@ class ArmApp:
                            command=self.on_mode_change).pack(side=tk.LEFT)
 
         # status text, on its own row under the mode (export progress and save location)
-        self.status_var = tk.StringVar(value="Manual mode: click the plot or jog to set Start and End, then switch to Animate to play or export")
+        self.status_var = tk.StringVar(value="Manual mode: click the plot, or jog and Add point, to build a path. Then switch to Animate to play it")
         # width=1 + sticky="ew": the label always fills the whole row, whatever the text length.
         # A label that shrinks to fit short text leaves the old longer text unerased while the export
         # loop blocks Tk, and one that grows to fit long text would push the fixed-size window wider
@@ -211,16 +238,17 @@ class ArmApp:
         tk.Label(self.jog_frame, text="Step").grid(row=0, column=3, sticky="s", padx=(10, 0))
         self.jog_step = tk.Spinbox(self.jog_frame, values=(0.1, 0.01, 0.05, 0.25), width=5, state="readonly")
         self.jog_step.grid(row=1, column=3, padx=(10, 0))
-        # setpoints
-        set_start_btn = tk.Button(self.jog_frame, text="Set Start", command=lambda: self.set_point("start"))
-        set_start_btn.grid(row=5, column=0, sticky="w", padx=5)
-        set_end_btn = tk.Button(self.jog_frame, text="Set End", command=lambda: self.set_point("end"))
-        set_end_btn.grid(row=5, column=2, sticky="w", padx=5)
+        # record points at the hand: append a new one, or overwrite the one selected in the list
+        add_point_btn = tk.Button(self.jog_frame, text="Add point", command=self.add_point)
+        add_point_btn.grid(row=5, column=0, columnspan=2, sticky="w", padx=5)
+        update_point_btn = tk.Button(self.jog_frame, text="Update point", command=self.update_point)
+        update_point_btn.grid(row=5, column=2, columnspan=2, sticky="w", padx=5)
 
         # which widgets each mode turns on (the other mode greys them out)
         self.manual_widgets = (self.angle_sliders + self.length_sliders
                                + [clear_button, jog_x_r, jog_x_l, jog_y_up, jog_y_down,
-                                  self.jog_step, set_start_btn, set_end_btn])
+                                  self.jog_step, add_point_btn, update_point_btn]
+                               + self.panel_widgets)
         self.animate_widgets = [play_button, export_button]
 
         # colours a slider goes back to when it's unlocked (locked ones are drawn grey)
@@ -234,9 +262,9 @@ class ArmApp:
         for widget in (jog_x_r, jog_x_l, jog_y_up, jog_y_down, self.jog_step):
             widget.bind("<Button-1>", lambda e: self.on_locked_click(
                 e, "Animate mode: jog is locked. Switch to Manual to move the arm"), add="+")
-        for widget in (set_start_btn, set_end_btn, clear_button):
+        for widget in [add_point_btn, update_point_btn, clear_button] + self.panel_widgets:
             widget.bind("<Button-1>", lambda e: self.on_locked_click(
-                e, "Animate mode: can't change Start/End points. Switch to Manual to change them"), add="+")
+                e, "Animate mode: can't change points. Switch to Manual to change them"), add="+")
         for widget in self.animate_widgets:
             widget.bind("<Button-1>", lambda e: self.on_locked_click(
                 e, "Manual mode: switch to Animate to Play or Export"), add="+")
@@ -263,7 +291,7 @@ class ArmApp:
             return
         self.apply_mode()
         if self.mode_var.get() == "manual":
-            self.show_status("Manual mode: click the plot or jog to set Start and End")
+            self.show_status("Manual mode: click the plot, or jog and Add point, to build a path")
         else:
             self.show_status("Animate mode: sliders, jog and points are locked. Play or Export the sweep")
 
@@ -276,12 +304,16 @@ class ArmApp:
             self.set_enabled(widget, manual)
         for widget in self.animate_widgets:
             self.set_enabled(widget, not manual)
+        if manual and self.selected is not None:
+            self.point_list.selection_set(self.selected)    # bring back the highlight cleared when locking
 
     def set_enabled(self, widget, enabled):
         """
         Enable or grey out one widget. The step Spinbox goes back to readonly (arrows only) rather than typeable
         """
         if not enabled:
+            if widget is self.point_list:
+                widget.selection_clear(0, tk.END)   # selection highlight would hide the greyed-out text
             widget.config(state="disabled")
         elif widget is self.jog_step:
             widget.config(state="readonly")
@@ -297,7 +329,7 @@ class ArmApp:
 
     def on_click(self, event):
         """
-        Mouse click on the plot: store target and pass to solve_and_apply, on success shift move end point to start point
+        Mouse click on the plot: move the arm there and, if it's reachable, add it as the next point
         """
         # clicked outside the plot area
         if event.inaxes != self.view.ax:
@@ -305,35 +337,124 @@ class ArmApp:
 
         # escape if animation already playing
         if self.playing:
-            self.show_status("Sweep playing: can't change Start/End points until it finishes")
+            self.show_status("Sweep playing: can't change points until it finishes")
             return
 
         if self.mode_var.get() != "manual":
-            self.show_status("Animate mode: can't change Start/End points. Switch to Manual to change them")
+            self.show_status("Animate mode: can't change points. Switch to Manual to change them")
             return
 
         target = (float(event.xdata), float(event.ydata))
         self.last_target = target
-        reachable = self.solve_and_apply(target)
-
-        if reachable:
-            self.start_target = self.end_target
-            self.end_target = target
-            self.view.set_end(self.end_target)
-            self.view.set_start(self.start_target)  
-            self.refresh_path()
-            self.canvas.draw_idle()
+        if self.solve_and_apply(target):
+            self.append_point(target)
 
     def on_clear(self):
         """
         Clear button: forget all points and hide their markers
         """
         self.last_target = None
-        self.start_target = None
-        self.end_target = None
-        self.last_arc = None
+        self.points = []
+        self.selected = None
+        self.last_arcs = {}
         self.view.clear_points()
+        self.refresh_point_list()
         self.canvas.draw_idle()
+
+    def append_point(self, point):
+        """
+        Add a point to the end of the path and select it
+        """
+        self.points.append((float(point[0]), float(point[1])))
+        self.selected = len(self.points) - 1
+        self.points_changed()
+        self.show_status(f"P{self.selected + 1} added at ({point[0]:.2f}, {point[1]:.2f})")
+
+    def add_point(self):
+        """
+        Add point button: record the hand's current position as the next point
+        """
+        hand = self.arm.end_effector()
+        self.last_target = (float(hand[0]), float(hand[1]))
+        self.append_point(hand)
+
+    def update_point(self):
+        """
+        Update point button: move the selected point to the hand's current position
+        """
+        if self.selected is None:
+            self.show_status("Select a point in the list first, then Update point moves it to the hand")
+            return
+        hand = self.arm.end_effector()
+        self.points[self.selected] = (float(hand[0]), float(hand[1]))
+        self.last_target = self.points[self.selected]
+        self.points_changed()
+        self.show_status(f"P{self.selected + 1} moved to ({hand[0]:.2f}, {hand[1]:.2f})")
+
+    def delete_point(self):
+        """
+        Delete button: remove the selected point; the next one down becomes selected
+        """
+        if self.selected is None:
+            self.show_status("Select a point in the list first")
+            return
+        removed = self.selected + 1
+        self.points.pop(self.selected)
+        if not self.points:
+            self.selected = None
+        else:
+            self.selected = min(self.selected, len(self.points) - 1)
+        self.points_changed()
+        self.show_status(f"P{removed} deleted, later points renumbered")
+
+    def move_point(self, step):
+        """
+        Up (-1) / Down (+1) buttons: swap the selected point with its neighbour in the path order
+        """
+        if self.selected is None:
+            self.show_status("Select a point in the list first")
+            return
+        other = self.selected + step
+        if not 0 <= other < len(self.points):
+            return      # already at the top or bottom
+        self.points[self.selected], self.points[other] = self.points[other], self.points[self.selected]
+        self.selected = other
+        self.points_changed()
+
+    def on_point_select(self, _):
+        """
+        Point clicked in the list: select it and move the arm there
+        """
+        picked = self.point_list.curselection()
+        if not picked:
+            return
+        self.selected = picked[0]
+        point = self.points[self.selected]
+        self.last_target = point
+        if self.solve_and_apply(point):
+            self.show_status(f"P{self.selected + 1} selected: Update point moves it to the hand, Delete removes it")
+        self.view.set_points(self.points, self.selected)
+        self.canvas.draw_idle()
+
+    def points_changed(self):
+        """
+        After any edit to the points: refresh the list, the markers and the path preview
+        """
+        self.refresh_point_list()
+        self.view.set_points(self.points, self.selected)
+        self.refresh_path()
+        self.canvas.draw_idle()
+
+    def refresh_point_list(self):
+        """
+        Rewrite the list box from self.points and re-highlight the selected point
+        """
+        self.point_list.delete(0, tk.END)
+        for k, (x, y) in enumerate(self.points):
+            self.point_list.insert(tk.END, f"P{k + 1:<3}{x:6.2f},{y:6.2f}")
+        if self.selected is not None:
+            self.point_list.selection_set(self.selected)
+            self.point_list.see(self.selected)
 
     def on_length_change(self, _):
         """
@@ -390,62 +511,52 @@ class ArmApp:
         if self.solve_and_apply(target):
             self.last_target = target
 
-    def set_point(self, which):
-        """
-        Allow manual placement of IK travel points with button press. Which = point type
-        """
-        if self.playing:
-            self.show_status("Can't set: already playing animation")
-            return None
-
-        hand = self.arm.end_effector()
-        hand_x = float(hand[0])
-        hand_y = float(hand[1])
-
-        if which == "start":
-            self.start_target = hand_x, hand_y
-            self.show_status(f"Start set at ({hand_x:.2f},{hand_y:.2f})")
-            self.view.set_start(self.start_target)
-        else:
-            self.end_target = hand_x, hand_y
-            self.show_status(f"End set at ({hand_x:.2f},{hand_y:.2f})")
-            self.view.set_end(self.end_target)
-            self.last_target = self.end_target
-
-        self.refresh_path()
-        self.canvas.draw_idle()
-
     def prepare_sweep(self):
         """
-        Checks if sweep is possible. False if already playing, cartesian set and out of reach, or is missing points
+        Check the taught path can be swept and plan every segment.
+        False if already playing, fewer than 2 points, a point is out of reach, or (Cartesian) a line can't be followed
         """
         if self.playing:
             self.show_status("Can't run sweep: already playing animation")
             return False
-        
-        if self.cartesian_var.get() and not self.cartesian_reachable():
-            self.show_status("Cartesian sweep impossible: crosses min-reach or max-reach")
+
+        if len(self.points) < 2:
+            self.show_status("Add at least 2 points to play a path")
             return False
+
+        bad = self.first_unreachable_point()
+        if bad is not None:
+            self.show_status(f"Can't run sweep: P{bad + 1} is out of reach")
+            return False
+
+        if self.cartesian_var.get():
+            for k in range(len(self.points) - 1):
+                if not self.cartesian_reachable(self.points[k], self.points[k + 1]):
+                    self.show_status(f"Cartesian sweep impossible: P{k + 1} to P{k + 2} crosses min-reach or max-reach")
+                    return False
         self.play_cartesian = self.cartesian_var.get()
 
-        plan = self.plan_joint_sweep(self.solver)
-        if plan is None:
-            self.show_status("Can't run sweep: missing points or unreachable")
-            return False
+        arm_plan = self.plan_path(self.solver)
+        ghost_plan = None
+        if len(self.arm.links) == 2:
+            ghost_plan = self.plan_path(self.ghost_solver, [delta for _, delta in arm_plan])
 
-        self.start_array, self.delta = plan
-        self.ghost_start, self.ghost_delta = self.plan_ghost_sweep(self.delta)
+        # one entry per segment: its two end points, plus where the joints start and how far they turn
+        self.segments = []
+        for k, (start_array, delta) in enumerate(arm_plan):
+            ghost_start, ghost_delta = ghost_plan[k] if ghost_plan else (None, None)
+            self.segments.append({
+                "a": np.array(self.points[k]), "b": np.array(self.points[k + 1]),
+                "start": start_array, "delta": delta,
+                "ghost_start": ghost_start, "ghost_delta": ghost_delta,
+            })
 
-        self.start_point = np.array(self.start_target)
-        self.end_point = np.array(self.end_target)
-
-        self.last_target = self.end_target
-
+        self.last_target = self.points[-1]
         return True
 
     def on_play(self):
         """
-        Plays an animation derived from IK on start to end point from joint sweep plan
+        Plays the taught path P1 -> P2 -> ... once, stopping briefly at each point
         """
         if not self.prepare_sweep():
             return
@@ -454,7 +565,7 @@ class ArmApp:
         for widget in self.motion_widgets:      # toggling these mid-sweep makes the arm jump
             self.set_enabled(widget, False)
         # set up library FuncAnimation API
-        self.total_frames = self.n_frames
+        self.total_frames = len(self.segments) * self.n_frames
         self.anim = FuncAnimation(
             self.view.fig,
             self.animate_frame,
@@ -465,37 +576,51 @@ class ArmApp:
 
         self.redraw_from_arm()
 
-    def plan_joint_sweep(self, solver):
+    def first_unreachable_point(self):
         """
-        Solve IK at start and end targets and return sweep
+        Index of the first taught point the arm can't reach (e.g. after a length change), or None
         """
-        if self.start_target is None or self.end_target is None:
-            return None
+        for k, point in enumerate(self.points):
+            if self.solver.solve(self.arm, point) is None:
+                return k
+        return None
 
-        start_angles = solver.solve(self.arm, self.start_target)
-        end_angles = solver.solve(self.arm, self.end_target)
+    def wrap(self, angles):
+        """
+        Wrap radians into [-pi, pi): the short way round
+        """
+        return (angles + np.pi) % (2 * np.pi) - np.pi
 
+    def plan_joint_sweep(self, solver, a, b):
+        """
+        Solve IK at points a and b and return (start angles, how far each joint turns), or None if either is unreachable
+        """
+        start_angles = solver.solve(self.arm, a)
+        end_angles = solver.solve(self.arm, b)
         if start_angles is None or end_angles is None:
-            # Animation player only works if lengths are consistent
             return None
-        
         start_array = np.array(start_angles)
-        end_array = np.array(end_angles)
-        # solve for how much each joint has to turn to travel from start to end
-        delta = end_array - start_array
-        delta = (delta + np.pi) % (2 * np.pi) - np.pi   # wrap radians [-pi, pi)
+        delta = self.wrap(np.array(end_angles) - start_array)   # turn the short way round
         return start_array, delta
 
-    def plan_ghost_sweep(self, delta):
+    def plan_path(self, solver, ref_deltas=None):
         """
-        Joint sweep for the opposite elbow, turning the same way round as the arm's sweep (delta)
+        Joint plan for every segment of the path as a list of (start, delta). Each segment starts exactly where
+        the last one ended, so the joints never jump a full turn at a point.
+        ref_deltas: the arm's deltas, given when planning the ghost, so the ghost turns the same way round as the arm
+        (near 180 degrees the two could otherwise pick opposite directions and the ghost would sweep the far side).
+        Assumes every point is reachable (checked first)
         """
-        ghost_start, ghost_delta = self.plan_joint_sweep(self.ghost_solver)
-        # near 180 degrees the two plans could otherwise pick opposite directions
-        # and the ghost would sweep across the far side
-        diff = ghost_delta - delta
-        diff = (diff + np.pi) % (2 * np.pi) - np.pi     # wrap the difference, not the delta
-        return ghost_start, delta + diff
+        angles = [np.array(solver.solve(self.arm, p)) for p in self.points]
+        plan = []
+        current = angles[0]
+        for k in range(len(angles) - 1):
+            delta = self.wrap(angles[k + 1] - current)
+            if ref_deltas is not None:
+                delta = ref_deltas[k] + self.wrap(delta - ref_deltas[k])   # wrap the difference, not the delta
+            plan.append((current, delta))
+            current = current + delta
+        return plan
 
     def sweep_points(self, start_array, delta):
         """
@@ -509,81 +634,84 @@ class ArmApp:
 
     def ghost_path_points(self):
         """
-        Hand route of the ghost's joint sweep, or None if there's nothing to show
-        (no ghost, Cartesian mode where the ghost follows the same line, or no valid sweep)
+        Hand route of the ghost's joint sweep along the whole path (segments split by NaN gaps), or None if there's
+        nothing to show (no ghost, Cartesian mode where the ghost follows the same lines, or an unreachable point)
         """
         if len(self.arm.links) != 2 or not self.ghost_var.get() or self.cartesian_var.get():
             return None
-        plan = self.plan_joint_sweep(self.solver)
-        if plan is None:
+        if len(self.points) < 2 or self.first_unreachable_point() is not None:
             return None
-        _, delta = plan
-        ghost_start, ghost_delta = self.plan_ghost_sweep(delta)
-        return self.sweep_points(ghost_start, ghost_delta)
+        arm_plan = self.plan_path(self.solver)
+        ghost_plan = self.plan_path(self.ghost_solver, [delta for _, delta in arm_plan])
+        parts = []
+        for start_array, delta in ghost_plan:
+            parts.append(self.sweep_points(start_array, delta))
+            parts.append(np.array([[np.nan, np.nan]]))
+        return np.vstack(parts)
 
-    def cartesian_reachable(self):
+    def cartesian_reachable(self, a, b):
         """
-        Returns true or false if the path between two points is possible with linear motion
-        Will return false if passes through min-reach zone or is out of reach
+        Returns true or false if the straight line from a to b is possible with linear motion
+        Will return false if it passes through the min-reach zone or is out of reach
         """
-        if self.start_target is None or self.end_target is None:
-            return False
-        start_point = np.array(self.start_target)
-        end_point = np.array(self.end_target)
+        start_point = np.array(a)
+        end_point = np.array(b)
         for t in np.linspace(0, 1, self.n_frames):
-            point = start_point + t * (end_point- start_point)
+            point = start_point + t * (end_point - start_point)
             if self.solver.solve(self.arm, point) is None:
                 return False
-        
         return True
 
-    def path_points(self):
+    def path_segments(self):
         """
-        Build path points for solver and arm
+        Path preview: one (points, reachable) entry per segment, for view.set_path
         """
-        # Check if the points are missing
-        if self.start_target is None or self.end_target is None:
-            return None
-        # Check if Cartesian is ticked
-        if self.cartesian_var.get():
-            return np.array([self.start_target, self.end_target])
-        
-        plan = self.plan_joint_sweep(self.solver)
+        segments = []
+        for k in range(len(self.points) - 1):
+            a, b = self.points[k], self.points[k + 1]
+            if self.cartesian_var.get():
+                segments.append((np.array([a, b]), self.cartesian_reachable(a, b)))
+                continue
 
-        if plan is None:
-            return None
-        
-        start_array, delta = plan
-        return self.sweep_points(start_array, delta)
+            plan = self.plan_joint_sweep(self.solver, a, b)
+            if plan is not None:                                    # arc worked: draw it and remember it
+                arc = self.sweep_points(*plan)
+                self.last_arcs[(a, b)] = arc
+                segments.append((arc, True))
+            elif (a, b) in self.last_arcs:                          # arc failed but there was a good one before
+                segments.append((self.last_arcs[(a, b)], False))
+            else:                                                   # arc failed and never had a good one
+                segments.append((np.array([a, b]), False))
+        return segments
 
     def animate_frame(self, i):
         """
-        Once per frame pass the frame number and count up to frames - 1, syncing the sliders on the last frame by blending angles
-        Joint-space interpolation: move evenly between angles at a steady rate.
+        Draw frame i of the sweep. Each segment gets n_frames frames, eased, so the arm stops briefly at each point.
+        In ping-pong (export) the second half counts back down, retracing the path to P1.
         i is the loop counter passed by FuncAnimation
         """
-        # if not in ping pong mode or less than upper frame limit, run through frames (0-1)
-        if not self.pingpong_mode or i < self.n_frames:
-            t = i / (self.n_frames - 1)     # i goes 0 to 59
-
-        # second half of ping-pong: count frame numbers back down to reverse trip
+        path_frames = len(self.segments) * self.n_frames
+        if i < path_frames:
+            j = i                               # going out: P1 -> last point
         else:
-            mirrored = (2*self.n_frames - 1) - i   # i goes 59-0 for return trip
-            t = mirrored / (self.n_frames - 1)
-        
-        t = self.ease(t)
+            j = (2 * path_frames - 1) - i       # coming back: count the frame numbers back down
+
+        k, local = divmod(j, self.n_frames)     # which segment, and which frame within it
+        t = self.ease(local / (self.n_frames - 1))
+        seg = self.segments[k]
 
         if self.play_cartesian:
-            point = self.start_point + t * (self.end_point - self.start_point)
+            point = seg["a"] + t * (seg["b"] - seg["a"])
             angles = self.solver.solve(self.arm, point)
             ghost_angles = self.ghost_solver.solve(self.arm, point)
-            self.arm.set_angles(angles)
         else:
-            angles = self.start_array + t * self.delta
-            ghost_angles = self.ghost_start + t * self.ghost_delta
-            self.arm.set_angles(angles)
-            
-        if len(self.arm.links) == 2 and self.ghost_var.get():
+            angles = seg["start"] + t * seg["delta"]
+            ghost_angles = None
+            if seg["ghost_start"] is not None:
+                ghost_angles = seg["ghost_start"] + t * seg["ghost_delta"]
+        self.arm.set_angles(angles)
+
+        if len(self.arm.links) == 2 and self.ghost_var.get() and ghost_angles is not None:
             self.view.set_ghost(self.arm.positions_for(ghost_angles))
         else:
             self.view.set_ghost(None)
@@ -592,7 +720,6 @@ class ArmApp:
 
         if i == self.total_frames - 1:
             self.playing = False                        # end playing
-            self.pingpong_mode = False                  # make sure ping-pong mode ends false
             self.sync_sliders_from_arm()
             for widget in self.motion_widgets:          # sweep over: unlock elbow, ghost, Cartesian
                 self.set_enabled(widget, True)
@@ -605,13 +732,13 @@ class ArmApp:
 
     def on_export(self):
         """
-        Click event for export to GIF: write a ping-pong sweep to Pictures/ArmSim
+        Click event for export to GIF: write the path out and back (P1 -> last -> P1) to Pictures/ArmSim
         """
         if not self.prepare_sweep():
             return
 
-        self.pingpong_mode = True
-        self.total_frames = 2 * self.n_frames
+        self.total_frames = 2 * len(self.segments) * self.n_frames     # twice the path: out and back
+        self.last_target = self.points[0]       # the return trip ends back at P1
 
         export_dir = Path.home() / "Pictures" / "ArmSim"
         export_dir.mkdir(parents=True, exist_ok=True)
@@ -671,24 +798,9 @@ class ArmApp:
 
     def refresh_path(self):
         """
-        Updates IK path for changing targets, lengths, or elbow
+        Updates the path preview for changed points, lengths, elbow or motion type
         """
-        points = self.path_points()
-
-        # check if Cartesian
-        if self.cartesian_var.get():
-            self.view.set_path(points, self.cartesian_reachable())
-        else:
-            if points is not None:                                                      # arc worked
-                self.last_arc = points                                                  # save last good arc
-                self.view.set_path(points)
-            elif self.last_arc is not None:                                             # arc failed but there was a good one before
-                self.view.set_path(self.last_arc,reachable=False)
-            elif self.start_target is not None and self.end_target is not None:         # arc failed and never had a good one
-                self.view.set_path(np.array([self.start_target, self.end_target]),reachable=False)
-            else:
-                self.view.set_path(None)
-
+        self.view.set_path(self.path_segments())
         self.view.set_ghost_path(self.ghost_path_points())
 
     def sync_sliders_from_arm(self):
