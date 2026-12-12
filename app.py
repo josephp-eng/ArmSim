@@ -10,6 +10,45 @@ from matplotlib.animation import FuncAnimation, PillowWriter
 from arm import Arm, Link
 from solver import IKSolver
 from view import ArmView
+from tooltip import Tooltip
+
+
+SINGULARITY_HELP = (
+    "A singularity is a pose where the elbow is straight or fully folded. There, the hand can't "
+    "move in one direction (along the arm), however fast the joints turn.\n\n"
+    "Nearby, a straight-line move needs the joints to spin very fast, so real robots stop with an alarm. "
+    "Joint moves are fine: the joints just turn at their steady rate.\n\n"
+    "Tick to shade the zones amber, mark risky straight-line stretches orange, "
+    "and stop Cartesian sweeps that enter them."
+)
+ELBOW_HELP = (
+    "A 2-link arm can reach most points two ways: with the elbow bent one way or the other, "
+    "like mirror images. Tick to switch which one the arm uses.\n\n"
+    "Both put the hand in the same place, but the arcs between points (joint sweeps) can differ."
+)
+GHOST_HELP = (
+    "Shows the other elbow solution as a faint arm: what the arm would look like with Flip elbow toggled.\n\n"
+    "In joint sweeps its route is drawn as a faint blue dotted line. It can differ from the arm's "
+    "when the links have different lengths."
+)
+MODE_HELP = {
+    "manual": "Manual: move the arm with the sliders, the jog pad or by clicking the plot, and build the path "
+              "of points. Play and Export are locked.",
+    "animate": "Animate: play the path or export it as a GIF. The sliders, jog pad and point editing are locked "
+               "so they can't fight the animation.",
+}
+CARTESIAN_HELP = (
+    "How the arm travels between points.\n\n"
+    "Unticked (joint sweep): every joint turns at a steady rate from one pose to the next. "
+    "The hand follows a curve (the dotted arc), and it never trips over singularities.\n\n"
+    "Ticked (Cartesian): the hand moves in a straight line, with IK solved on every frame. "
+    "The joints speed up and slow down to keep it straight, so a line through the hole near the base "
+    "or past full reach is impossible (drawn red)."
+)
+METER_HELP = (
+    "How far the elbow is from straight or fully folded: 90° is as far as possible, 0° is singular.\n"
+    "Green is clear, amber is inside the caution zone (under 15°), red is very close (under 5°)."
+)
 
 
 def resource_path(relative):
@@ -36,8 +75,7 @@ class ArmApp:
         # singularity zones, as the elbow's distance in degrees from straight (0) or fully folded (180)
         self.caution_margin = 15                        # inside this: amber band, orange path, alarm on straight-line moves
         self.danger_margin = 5                          # inside this: the meter turns red
-        self.view.caution_margin = self.caution_margin
-        self.view.update_caution_bands()
+        self.view.caution_margin = None                 # zone hidden until Singularity warnings is ticked
         # taught path: P1 -> P2 -> P3 ...
         self.last_target = None
         self.points = []                                # taught (x, y) points, in path order
@@ -169,6 +207,7 @@ class ArmApp:
             self.length_sliders.append(length)
 
         self.motion_widgets = []    # checkboxes that change the sweep, locked while it plays
+        self.tooltips = []          # hover info boxes (kept so they aren't garbage-collected)
         if len(self.arm.links) == 2:
             self.elbow_var = tk.BooleanVar(value=False)
             elbow_box = tk.Checkbutton(
@@ -178,6 +217,7 @@ class ArmApp:
                 command=self.on_elbow_toggle
             )
             elbow_box.grid(row=len(self.arm.links), column=0, columnspan=1, sticky="w", padx=5)
+            self.tooltips.append(Tooltip(elbow_box, ELBOW_HELP))
             self.ghost_var = tk.BooleanVar(value=False)
             ghost_box = tk.Checkbutton(
                 self.controls_frame,
@@ -186,6 +226,7 @@ class ArmApp:
                 command=self.on_ghost_toggle
             )
             ghost_box.grid(row=len(self.arm.links), column=1, columnspan=1, sticky="w", padx=5)
+            self.tooltips.append(Tooltip(ghost_box, GHOST_HELP))
             self.motion_widgets += [elbow_box, ghost_box]
 
         # clear start and end points button
@@ -201,6 +242,7 @@ class ArmApp:
         cart_button = tk.Checkbutton(self.controls_frame, text="Cartesian Mode", variable=self.cartesian_var, command=self.on_cartesian_toggle)
         cart_button.grid(row=len(self.arm.links), column=4, padx=5, pady=5)
         self.motion_widgets.append(cart_button)
+        self.tooltips.append(Tooltip(cart_button, CARTESIAN_HELP))
 
         # export gif button
         export_button = tk.Button(self.controls_frame, text="Export", command=self.on_export)
@@ -212,8 +254,20 @@ class ArmApp:
         mode_frame.grid(row=len(self.arm.links) + 1, column=0, columnspan=6, sticky="w", padx=5)
         tk.Label(mode_frame, text="Mode:").pack(side=tk.LEFT)
         for text, value in (("Manual", "manual"), ("Animate", "animate")):
-            tk.Radiobutton(mode_frame, text=text, variable=self.mode_var, value=value,
-                           command=self.on_mode_change).pack(side=tk.LEFT)
+            radio = tk.Radiobutton(mode_frame, text=text, variable=self.mode_var, value=value,
+                                   command=self.on_mode_change)
+            radio.pack(side=tk.LEFT)
+            self.tooltips.append(Tooltip(radio, MODE_HELP[value]))
+
+        # singularity warnings on/off: the amber bands, orange path stretches, Play warning and alarm-stop.
+        # The meter stays either way, as a plain readout. Locked while a sweep plays, like the other motion settings
+        self.sing_var = tk.BooleanVar(value=False)
+        if len(self.arm.links) == 2:
+            sing_box = tk.Checkbutton(mode_frame, text="Singularity warnings", variable=self.sing_var,
+                                      command=self.on_sing_toggle)
+            sing_box.pack(side=tk.LEFT, padx=(30, 0))
+            self.motion_widgets.append(sing_box)
+            self.tooltips.append(Tooltip(sing_box, SINGULARITY_HELP))   # hover to learn what a singularity is
 
         # status text, on its own row under the mode (export progress and save location)
         self.status_var = tk.StringVar(value="Manual mode: click the plot, or jog and Add point, to build a path. Then switch to Animate to play it")
@@ -234,10 +288,12 @@ class ArmApp:
         if len(self.arm.links) == 2:
             meter_frame = tk.Frame(self.jog_frame)
             meter_frame.grid(row=4, column=0, columnspan=4, pady=(2, 4))
-            tk.Label(meter_frame, text="Singularity").pack(side=tk.LEFT)
+            meter_label = tk.Label(meter_frame, text="Singularity")
+            meter_label.pack(side=tk.LEFT)
             self.meter = tk.Canvas(meter_frame, width=90, height=10, highlightthickness=1,
                                    highlightbackground="gray60", bg="white")
             self.meter.pack(side=tk.LEFT, padx=4)
+            self.tooltips += [Tooltip(meter_label, METER_HELP), Tooltip(self.meter, METER_HELP)]
             self.meter_bar = self.meter.create_rectangle(0, 0, 0, 10, width=0)
             self.meter_text = tk.StringVar(value="")
             tk.Label(meter_frame, textvariable=self.meter_text, width=4, anchor="w").pack(side=tk.LEFT)
@@ -288,7 +344,7 @@ class ArmApp:
                 e, "Manual mode: switch to Animate to Play or Export"), add="+")
         for widget in self.motion_widgets:
             widget.bind("<Button-1>", lambda e: self.on_locked_click(
-                e, "Sweep playing: wait for it to finish before changing elbow, ghost or Cartesian"), add="+")
+                e, "Sweep playing: wait for it to finish before changing these settings"), add="+")
 
         self.apply_mode()
 
@@ -510,6 +566,22 @@ class ArmApp:
         if self.last_target is not None:
             self.solve_and_apply(self.last_target)
 
+    def on_sing_toggle(self):
+        """
+        Checkbox clicked: show or hide the singularity caution zone and turn the alarm on or off
+        """
+        on = self.sing_var.get()
+        self.view.caution_margin = self.caution_margin if on else None
+        self.view.update_caution_bands()
+        if not on:
+            self.view.set_alarm(None)
+        self.refresh_path()             # adds or removes the orange stretches
+        self.canvas.draw_idle()
+        if on:
+            self.show_status("Singularity warnings on: straight-line moves stop with an alarm in the amber zone")
+        else:
+            self.show_status("Singularity warnings off: straight-line moves play through the zone (watch the meter)")
+
     def on_cartesian_toggle(self):
         """
         Checkbox clicked: enable/disable cartesian IK motion mode (move linearly instead of an arc)
@@ -727,7 +799,7 @@ class ArmApp:
         as a list of point arrays (empty if the line stays clear). Samples one point per frame.
         Both elbow solutions have the same margin, so the elbow choice doesn't matter here
         """
-        if len(self.arm.links) != 2:
+        if len(self.arm.links) != 2 or not self.sing_var.get():
             return []
         a, b = np.array(a), np.array(b)
         samples = [a + t * (b - a) for t in np.linspace(0, 1, self.n_frames)]
@@ -773,7 +845,8 @@ class ArmApp:
             # like a real robot: a straight-line move that reaches the caution zone stops with an alarm.
             # Not checked on the segment's own end frames, so the alarm comes from moving, not from standing at a point
             margin = self.arm.singularity_margin(angles)
-            if margin is not None and margin < self.caution_margin and 0 < local < self.n_frames - 1:
+            if (self.sing_var.get() and margin is not None and margin < self.caution_margin
+                    and 0 < local < self.n_frames - 1):
                 self.singularity_alarm(point, angles, k, margin)
                 return
         else:
