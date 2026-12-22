@@ -159,13 +159,12 @@ class ArmView:
 
     def clear_points(self):
         """
-        Hide the target, the taught points, the path lines and the ghost
+        Hide the target, the taught points and the path lines (the ghost stays: it belongs to the arm, not the points)
         """
         self.target_marker.set_data([], [])
         self.set_points([])
         self.set_path(None)
         self.set_alarm(None)
-        self.set_ghost(None)
         self.set_ghost_path(None)
         
     def update(self):

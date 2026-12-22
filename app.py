@@ -77,7 +77,7 @@ class ArmApp:
         self.danger_margin = 5                          # inside this: the meter turns red
         self.view.caution_margin = None                 # zone hidden until Singularity warnings is ticked
         # taught path: P1 -> P2 -> P3 ...
-        self.last_target = None
+        self.last_target = None                         # point the hand is held on when a length changes, or None
         self.points = []                                # taught (x, y) points, in path order
         self.selected = None                            # index of the point picked in the list, or None
         self.last_arcs = {}                             # last good joint arc per segment, keyed by its two points
@@ -171,6 +171,7 @@ class ArmApp:
             self.controls_frame.columnconfigure(column, weight=1)
         self.angle_sliders = []
         self.length_sliders = []
+        self.slider_degrees = []    # last known value of each angle slider, to tell a user's drag from our own set()
 
         for i, link in enumerate(self.arm.links):
             # column 0: name
@@ -190,6 +191,7 @@ class ArmApp:
             angle.set(np.degrees(link.angle))
             angle.grid(row=i, column=1, padx=5)
             self.angle_sliders.append(angle)
+            self.slider_degrees.append(angle.get())
 
             # column 2: length
             length = tk.Scale(
@@ -533,7 +535,8 @@ class ArmApp:
 
     def on_length_change(self, _):
         """
-        After clicking, dragging a length slider keeps the end effector on the marker
+        After clicking, dragging a length slider keeps the end effector on the marker.
+        Once an angle slider has moved the arm away, there is nothing to hold: the angles stay and the hand moves
         """
         self.update_plot(_)
         self.refresh_path()
@@ -543,7 +546,7 @@ class ArmApp:
 
     def on_elbow_toggle(self):
         """
-        Checkbox clicked: flip the elbow solution and resolve the last target
+        Checkbox clicked: switch the elbow solution, bending the arm the other way with the hand staying where it is
         """
         if self.elbow_var.get():
             elbow = -1
@@ -554,17 +557,18 @@ class ArmApp:
         self.ghost_solver.elbow_choice = -elbow
         self.refresh_path()
 
-        if self.last_target is not None:
-            self.solve_and_apply(self.last_target)
+        # the sliders can already have bent the elbow to the chosen side: then there's nothing to flip
+        if np.sin(self.arm.get_angles()[1]) * elbow < 0:
+            self.arm.set_angles(self.arm.mirrored_angles())
+            self.sync_sliders_from_arm()
+        self.redraw_from_arm()
 
     def on_ghost_toggle(self):
         """
-        Checkbox clicked: show or hide last target with ghost of opposite elbow configuration
+        Checkbox clicked: show or hide the ghost of the opposite elbow configuration. The arm doesn't move
         """
         self.refresh_path()             # shows or hides the ghost's route
-        self.canvas.draw_idle()
-        if self.last_target is not None:
-            self.solve_and_apply(self.last_target)
+        self.redraw_from_arm()          # shows or hides the ghost itself
 
     def on_sing_toggle(self):
         """
@@ -754,15 +758,18 @@ class ArmApp:
     def cartesian_reachable(self, a, b):
         """
         Returns true or false if the straight line from a to b is possible with linear motion
-        Will return false if it passes through the min-reach zone or is out of reach
+        Will return false if it passes through the min-reach zone or is out of reach.
+        Exact, no sampling: the farthest point of a line from the base is always one of its ends, and the closest
+        is where the base projects onto it. If the arm reaches those three points, it reaches everything between
         """
         start_point = np.array(a)
-        end_point = np.array(b)
-        for t in np.linspace(0, 1, self.n_frames):
-            point = start_point + t * (end_point - start_point)
-            if self.solver.solve(self.arm, point) is None:
-                return False
-        return True
+        line = np.array(b) - start_point
+        length_sq = line @ line
+        t = 0.0                                                     # both points the same: no line to project onto
+        if length_sq > 0:
+            t = np.clip(-(start_point @ line) / length_sq, 0, 1)    # clip: the closest point must be on the segment
+        closest = start_point + t * line
+        return all(self.solver.solve(self.arm, point) is not None for point in (a, b, closest))
 
     def path_segments(self):
         """
@@ -796,13 +803,14 @@ class ArmApp:
     def cartesian_caution_runs(self, a, b):
         """
         Stretches of the straight line a -> b where the arm would be inside the singularity caution zone,
-        as a list of point arrays (empty if the line stays clear). Samples one point per frame.
+        as a list of point arrays (empty if the line stays clear). Samples the same eased points playback uses,
+        so a sweep never alarms without the preview and the warning showing it first.
         Both elbow solutions have the same margin, so the elbow choice doesn't matter here
         """
         if len(self.arm.links) != 2 or not self.sing_var.get():
             return []
         a, b = np.array(a), np.array(b)
-        samples = [a + t * (b - a) for t in np.linspace(0, 1, self.n_frames)]
+        samples = [a + t * (b - a) for t in (self.ease(i / (self.n_frames - 1)) for i in range(self.n_frames))]
         inside = []
         for point in samples:
             angles = self.solver.solve(self.arm, point)
@@ -856,12 +864,7 @@ class ArmApp:
                 ghost_angles = seg["ghost_start"] + t * seg["ghost_delta"]
         self.arm.set_angles(angles)
 
-        if len(self.arm.links) == 2 and self.ghost_var.get() and ghost_angles is not None:
-            self.view.set_ghost(self.arm.positions_for(ghost_angles))
-        else:
-            self.view.set_ghost(None)
-
-        self.redraw_from_arm()
+        self.redraw_from_arm(ghost_angles)
 
         if i == self.total_frames - 1:
             self.playing = False                        # end playing
@@ -876,7 +879,6 @@ class ArmApp:
         if self.anim is not None and self.anim.event_source is not None:
             self.anim.event_source.stop()
         self.arm.set_angles(angles)
-        self.view.set_ghost(None)
         self.view.set_alarm(point)
         self.last_target = (float(point[0]), float(point[1]))
         self.playing = False
@@ -936,16 +938,9 @@ class ArmApp:
         if angles is None:
             self.show_status(f"Target unreachable at ({target[0]:.3f},{target[1]:.3f})")
             self.view.set_target(target,reachable=False)
-            self.view.set_ghost(None)
             self.canvas.draw_idle()
             return False
         self.show_status("")
-
-        if len(self.arm.links) == 2 and self.ghost_var.get():
-            ghost_angles = self.ghost_solver.solve(self.arm, target)
-            self.view.set_ghost(self.arm.positions_for(ghost_angles))
-        else:
-            self.view.set_ghost(None)
 
         self.arm.set_angles(angles)
         self.view.set_target(None)
@@ -953,10 +948,17 @@ class ArmApp:
         self.redraw_from_arm()
         return True
 
-    def redraw_from_arm(self):
+    def redraw_from_arm(self, ghost_angles=None):
         """
-        Draw the current arm pose, not reading from sliders
+        Draw the current arm pose, not reading from sliders, and the ghost if it's on.
+        ghost_angles: the ghost's own pose during a sweep. Without it, the ghost mirrors the arm
         """
+        if len(self.arm.links) == 2 and self.ghost_var.get():
+            if ghost_angles is None:
+                ghost_angles = self.arm.mirrored_angles()
+            self.view.set_ghost(self.arm.positions_for(ghost_angles))
+        else:
+            self.view.set_ghost(None)
         # hand readout
         hand = self.arm.end_effector()
         self.hand_readout.set(f"X: {hand[0]:.2f} Y: {hand[1]:.2f}")
@@ -993,10 +995,11 @@ class ArmApp:
 
     def sync_sliders_from_arm(self):
         """
-        Map the arm angles onto the angle sliders
+        Map the arm angles onto the angle sliders. The sliders show them rounded to 0.1 degrees; the arm keeps
+        the exact angles, because update_plot skips sliders still at the value recorded here
         """
         angles = self.arm.get_angles()
-        for slider, angle in zip(self.angle_sliders, angles):
+        for i, (slider, angle) in enumerate(zip(self.angle_sliders, angles)):
             deg = np.degrees(angle)
             deg = (deg + 180) % 360 - 180   # wrap radians to degrees [-180, 180)
 
@@ -1004,19 +1007,22 @@ class ArmApp:
             slider.config(state="normal")
             slider.set(deg)
             slider.config(state=state)
-        
+            self.slider_degrees[i] = slider.get()
+
     def update_plot(self, _):
         """
-        Read every slider, set angles and lengths, redraw
+        Read every slider, set angles and lengths, redraw.
+        Tk also calls this after our own slider.set(), so only angle sliders the user actually moved change the arm:
+        reading the others back would round the arm's exact angles to the slider's 0.1 degrees
         """
-        angle_list = []
+        angle_list = self.arm.get_angles()
         length_list = []
-        # grab every angle from all angle sliders
-        for angle_slider in self.angle_sliders:
+        for i, angle_slider in enumerate(self.angle_sliders):
             angle_value = angle_slider.get()
-            angle_list.append(angle_value)
-        # convert angle list to radians
-        angle_list = np.radians(angle_list)
+            if angle_value != self.slider_degrees[i]:
+                self.slider_degrees[i] = angle_value
+                angle_list[i] = np.radians(angle_value)
+                self.last_target = None         # moved by hand: let go of the last clicked point
         # grab every length from all length sliders
         for length_slider in self.length_sliders:
             length_value = length_slider.get()

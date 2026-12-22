@@ -129,6 +129,19 @@ class Arm:
         self.set_angles(saved_angles)
         return current_pos
 
+    def mirrored_angles(self):
+        """
+        The other elbow solution for a 2-link arm's current pose: same hand position, elbow bent the opposite way.
+        alpha is the angle from link 1 to the line base -> hand. Mirroring the arm across that line
+        turns the shoulder by 2*alpha and flips the elbow's sign. None if the arm isn't 2-link
+        """
+        if len(self.links) != 2:
+            return None
+        l1, l2 = self.get_lengths()
+        t1, t2 = self.get_angles()
+        alpha = np.arctan2(l2 * np.sin(t2), l1 + l2 * np.cos(t2))
+        return [t1 + 2 * alpha, -t2]
+
     def singularity_margin(self, angles=None):
         """
         How far a 2-link arm is from a singularity, in degrees (0 = singular, 90 = as far away as possible).

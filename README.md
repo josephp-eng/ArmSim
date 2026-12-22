@@ -125,7 +125,7 @@ For each segment, the hand moves along the straight line from point $A$ to point
 p(t) = A + t\,(B - A)
 ```
 
-IK is solved again at every frame for $p(t)$. Before playing, the app samples the line (one point per frame) and refuses the sweep, naming the segment, if any point falls outside the reach ring or inside the hole. That segment is drawn red in the preview.
+IK is solved again at every frame for $p(t)$. Before playing, the app checks three points: both ends and the point on the line closest to the base. A line's farthest point from the base is always one of its ends, so if the arm reaches all three, it reaches everything between. If not, the sweep is refused and the segment is named. That segment is drawn red in the preview.
 
 ### Singularities
 
