@@ -1,22 +1,27 @@
 # ArmSim
 
-A 2-link planar robot arm simulator. Move the arm by hand, click a target and let inverse kinematics (IK) solve the joint angles, then sweep between two points and export the motion as a looping GIF.
+A planar robot arm simulator with 2 to 6 links. Move the arm by hand, click a target and let inverse kinematics (IK) solve the joint angles, then teach a path of points and play it back or export it as a looping GIF.
 
 ![Sweep example](sweep.gif)
 
 ## Features
 
+- **2 to 6 links:** add or remove links with **+** and **-** at any time, except while a sweep is playing. The slider area scrolls when they don't all fit.
 - **Forward kinematics:** angle and length sliders for each link, drawn live with matplotlib.
 - **Inverse kinematics:** click anywhere on the plot and the arm reaches for it. Unreachable targets show a red X.
-- **Elbow flip and ghost:** switch between the two elbow solutions, and optionally show the other one as a faint "ghost" arm.
+- **Elbow flip and ghost:** switch between the two elbow solutions, and optionally show the other one as a faint "ghost" arm. Dragging the elbow slider past straight switches **Flip elbow** to match. 2 links only.
 - **Jog pad:** nudge the hand in X/Y by a chosen step size, with a live X/Y readout.
-- **Start/End points:** set them by clicking the plot or with Set Start / Set End at the hand's current position.
+- **Teach a path:** build a list of points (P1 → P2 → P3 → …) by clicking the plot, or by jogging and pressing **Add point**. The Points panel lets you select a point (the arm moves to it), move it to the hand with **Update point**, reorder it with **Up**/**Down**, or **Delete** it. The arm stops briefly at each point, like a real robot's exact-stop moves.
 - **Two sweep types:**
   - *Joint space* (default): every joint turns at a steady rate. The hand follows a curve.
   - *Cartesian*: the hand moves in a straight line, solving IK on every frame.
 - **Path preview:** a dotted line shows the route before you play it. It turns red when the sweep can't be done (for example, a straight line that crosses the unreachable zone near the base).
 - **Smooth motion:** sweeps ease in and out instead of starting and stopping abruptly.
-- **GIF export:** writes a back-and-forth (ping-pong) loop to `Pictures/ArmSim/`.
+- **Singularity warnings:** a live meter shows how close the elbow is to straight or fully folded, and the zones near them are shaded amber on the plot. A straight-line segment that passes through a zone is drawn orange. If you play it anyway, the arm stops there with a singularity alarm, like an industrial robot. Joint moves pass through without trouble. The zones and alarm are off by default: tick **Singularity warnings** to turn them on. 2 links only.
+- **Smart solver:** tick it and straight-line sweeps slow down near singularities instead of stopping, so no joint turns faster than 200°/s. Off by default.
+- **Joint speed readout:** each joint's speed during a sweep and its peak, in degrees per second. Over 200°/s shows in red.
+- **Hover help:** rest the mouse on a setting for a short explanation of it.
+- **GIF export:** writes the path out and back (P1 → … → last → … → P1) as a loop to `Pictures/ArmSim/`.
 
 ## Download (Windows)
 
@@ -44,14 +49,25 @@ The app has two modes, picked at the bottom of the window:
 
 | Mode | What you can do |
 |---|---|
-| **Manual** (default) | Move the sliders, jog the hand, click the plot, set Start/End, clear points |
+| **Manual** (default) | Move the sliders, jog the hand, click the plot, add and edit points, clear points |
 | **Animate** | Play the sweep, export a GIF. The manual controls are locked so they can't fight the animation |
 
-Flip elbow, Show ghost and Cartesian Mode work in both modes, but they are locked while a sweep is playing. The status line at the bottom explains anything that is refused.
+Flip elbow, Show ghost, Cartesian Mode, Singularity warnings, Smart solver and the **+**/**-** link buttons work in both modes, but they are locked while a sweep is playing. The status line at the bottom explains anything that is refused.
+
+### With 3 or more links
+
+Some tools need exactly 2 links and are greyed out otherwise. Hover over one to see why.
+
+| Tool | Why it needs 2 links |
+|---|---|
+| Flip elbow, Show ghost | A 2-link arm can reach a point in exactly two ways, so there is one "other" elbow. With 3+ links there are infinitely many ways. |
+| Singularity warnings and meter | They judge the arm by its one elbow angle, which matches one distance from the base. A longer arm is singular only when all its links lie along one line, which depends on every joint together, so there is no fixed zone to draw. |
+
+Everything else works with any number of links, including Cartesian Mode and Smart solver, which watches joint speed rather than the elbow.
 
 ## How the math works
 
-Angles are in radians inside the code and in degrees on the sliders. $L_1, L_2$ are the link lengths, and $\theta_1, \theta_2$ are the joint angles. $\theta_2$ is measured relative to link 1, not to the ground.
+Angles are in radians inside the code and in degrees on the sliders. $L_1, L_2, \dots$ are the link lengths, and $\theta_1, \theta_2, \dots$ are the joint angles. Each angle after the first is measured relative to the link before it, not to the ground.
 
 ### Forward kinematics: angles → hand position
 
@@ -71,12 +87,12 @@ The chained-matrix approach works for any number of links, which is why `Arm` is
 
 ### Reach
 
-- **Maximum reach** is the arm stretched straight: $L_1 + L_2$.
-- **Minimum reach** is the arm folded back on itself: $|L_1 - L_2|$. When the links are equal, it can reach the base. When they're not, there's a hole in the middle it can never reach.
+- **Maximum reach** is the arm stretched straight: all the lengths added up.
+- **Minimum reach** is the arm folded back on itself: $|L_1 - L_2|$. When the links are equal, it can reach the base. When they're not, there's a hole in the middle it can never reach. With 3+ links, there's a hole only if the longest link is longer than all the others together, and its radius is the difference.
 
 Both are drawn as dashed circles.
 
-### Inverse kinematics: hand position → angles
+### Inverse kinematics with 2 links: hand position → angles
 
 For a target $(x, y)$, the base, the elbow and the hand form a triangle with sides $L_1$, $L_2$ and the distance $d = \sqrt{x^2+y^2}$. The law of cosines gives the elbow angle:
 
@@ -92,6 +108,12 @@ If that value is outside $[-1, 1]$, the target is too far or too close and the s
 
 The $\pm$ is the elbow choice: one sign bends the elbow one way, the other sign mirrors it. **Flip elbow** switches the sign, and the **ghost** is the arm drawn with the other sign.
 
+The app gets that other pose straight from the current angles, without solving IK again. With $\alpha$ the angle from link 1 to the line from the base to the hand, mirroring the arm across that line gives:
+
+```math
+\alpha = \mathrm{atan2}(L_2\sin\theta_2,\; L_1 + L_2\cos\theta_2) \qquad \theta_1' = \theta_1 + 2\alpha \qquad \theta_2' = -\theta_2
+```
+
 The shoulder angle is the direction to the target, corrected for how far the bent elbow pulls the hand off that line:
 
 ```math
@@ -100,9 +122,25 @@ The shoulder angle is the direction to the target, corrected for how far the ben
 
 `atan2` is used instead of `atan` because it handles all four quadrants.
 
+### Inverse kinematics with 3 or more links
+
+There is no formula here, because infinitely many poses reach the same point. The solver starts from a pose and improves it until the hand is on the target (within $10^{-9}$), using damped least squares. The Jacobian $J$ says how the hand moves when each joint turns. With $e$ the vector from the hand to the target, each step turns the joints by:
+
+```math
+\Delta\theta = J^T (J J^T + \lambda I)^{-1} e
+```
+
+That is about the smallest set of turns that moves the hand by $e$. The damping $\lambda$ keeps the turns from blowing up near singular poses. It shrinks when a step helps and grows when it doesn't. If the arm is stuck in a straight line, the solver bends the joints slightly and tries again.
+
+Because it starts from a pose and changes it as little as possible:
+
+- Clicking and jogging move the arm to a nearby pose instead of a completely different one.
+- Along a straight line, each frame starts from the one before, so the arm flows.
+- Each taught point remembers the pose it was taught with, so a joint sweep plays the same way every time. A Cartesian sweep starts from P1's pose and carries on from there, so it can arrive at later points in a different pose.
+
 ### Joint-space sweep
 
-Solve IK at Start and at End, then find how far each joint has to turn:
+A path is played one segment at a time (P1 to P2, then P2 to P3, …). For each segment, solve IK at both ends, then find how far each joint has to turn:
 
 ```math
 \Delta = \theta_{end} - \theta_{start}
@@ -114,17 +152,62 @@ $\Delta$ is wrapped into $[-\pi, \pi)$, so each joint takes the short way around
 \theta(t) = \theta_{start} + t\,\Delta
 ```
 
-The joints move at a steady rate, so the hand traces a curve, not a straight line. The ghost's turn is wrapped relative to the arm's, so near 180° the two don't go opposite ways. Its curve can differ from the arm's when the links have different lengths, and it is shown as a faint blue dotted line.
+Each segment starts exactly where the previous one ended, so the joints never jump a full turn at a point. The joints move at a steady rate, so the hand traces a curve, not a straight line. The ghost's turn is wrapped relative to the arm's, so near 180° the two don't go opposite ways. Its curve can differ from the arm's when the links have different lengths, and it is shown as a faint blue dotted line.
 
 ### Cartesian sweep
 
-The hand moves along the straight line from point $A$ to point $B$:
+For each segment, the hand moves along the straight line from point $A$ to point $B$:
 
 ```math
 p(t) = A + t\,(B - A)
 ```
 
-IK is solved again at every frame for $p(t)$. Before playing, the app samples the line (one point per frame) and refuses the sweep if any point falls outside the reach ring or inside the hole.
+IK is solved for $p(t)$ at every frame. Before playing, the app checks three points: both ends and the point on the line closest to the base. A line's farthest point from the base is always one of its ends, so if the arm reaches all three, it reaches everything between. If not, the sweep is refused and the segment is named. That segment is drawn red in the preview.
+
+### Singularities
+
+This section is about 2 links, which is what the app's singularity tools cover. The arm is *singular* when the elbow is straight ($\theta_2 = 0°$) or fully folded ($\theta_2 = 180°$). The Jacobian, the matrix that turns joint speeds into hand speed, then has determinant
+
+```math
+\det J = L_1 L_2 \sin\theta_2 = 0
+```
+
+so there is a direction the hand can't move in, however fast the joints turn. Near those poses, a straight-line move needs very fast joint motion.
+
+The app measures closeness as the elbow's distance in degrees from 0° or 180° (the meter, 0–90°). Inside 15° counts as the caution zone. The zone's edges on the plot come from the law of cosines,
+
+```math
+d = \sqrt{L_1^2 + L_2^2 + 2 L_1 L_2 \cos\theta_2}
+```
+
+evaluated at $\theta_2 = 15°$ (outer edge) and $165°$ (inner edge). The outer band is much thinner than the inner one: near full stretch, $\cos\theta_2$ is almost flat, so the hand's distance barely changes even as the elbow bends noticeably.
+
+### Joint speed
+
+A joint's speed is how far it turned since the last frame, divided by how long a frame lasts (25 ms):
+
+```math
+\omega_i = \frac{|\Delta\theta_i|}{\Delta t}
+```
+
+These are the sweep's planned speeds. If the computer draws frames more slowly than that, the arm on screen moves slower than the numbers say.
+
+### Smart solver
+
+Near a singularity, a small step of the hand needs a large turn of the joints. The path can't change, because the hand has to stay on the line, so the timing does:
+
+1. Cut the segment's normal eased motion into small steps, 20 per frame, and solve IK at each.
+2. Give each step its normal time, or longer if a joint needs it to stay under the limit $\omega_{max}$ = 200°/s:
+
+```math
+\Delta t = \max\left(\Delta t_{normal},\; \frac{\max_i |\Delta\theta_i|}{\omega_{max}}\right)
+```
+
+3. Add the times up, then read the joint angles off once per frame.
+
+The sweep only slows where it has to, and gets extra frames to do it. If the line crosses the base itself (possible when the links are equal), the shoulder has to turn half a circle while the hand stays put. The arm does that turn at the limit instead of jumping.
+
+Joint-space sweeps don't need this: even a half turn peaks at about 183°/s.
 
 ### Easing
 
@@ -138,16 +221,17 @@ It still runs from 0 to 1, but its slope is zero at both ends. The arm speeds up
 
 ### Ping-pong export
 
-A sweep is $N$ frames (60). The GIF uses $2N$: frames $0 \dots N-1$ go forward, and for frames $i \ge N$ the app uses $2N - 1 - i$, which counts back down. The GIF then loops seamlessly.
+A sweep of $N$ frames has 60 per segment, plus any that Smart solver adds. The GIF uses $2N$: frames $0 \dots N-1$ go forward, and for frames $i \ge N$ the app uses $2N - 1 - i$, which counts back down. The GIF then loops seamlessly.
 
 ## How the code is organized
 
 | File | Job |
 |---|---|
 | `arm.py` | `Link` and `Arm`: the arm's shape, angles and forward kinematics (where each joint is). Knows nothing about the screen. |
-| `solver.py` | `IKSolver`: turns a target point into joint angles. Returns `None` if the point can't be reached. |
+| `solver.py` | `IKSolver`: turns a target point into joint angles, with a formula for 2 links and damped least squares for more. Returns `None` if the point can't be reached. |
 | `view.py` | `ArmView`: draws the arm, ghost, markers and paths with matplotlib. Only draws, never decides. |
-| `app.py` | `ArmApp`: the Tk window, the buttons and all the decisions. Connects the other three. |
+| `app.py` | `ArmApp`: the Tk window, the buttons, planning the sweeps and all the decisions. Connects the others. |
+| `tooltip.py` | `Tooltip`: the small help box that appears when the mouse rests on a control. |
 
 ```mermaid
 flowchart LR
@@ -174,37 +258,41 @@ flowchart TD
     E --> F{Reachable?}
     F -- no --> R[Red X at the point, arm stays put]
     F -- yes --> G[Move arm, sync sliders]
-    G --> H[Old End becomes Start, click becomes End]
-    H --> I[Redraw the path preview]
+    G --> H[Add the click as the next point]
+    H --> I[Redraw the point list and path preview]
 ```
 
 ### What happens when you press Play
 
 ```mermaid
 flowchart TD
-    P[Play] --> Q{Start and End set,<br/>and both reachable?}
-    Q -- no --> S1[Status: missing points or unreachable]
+    P[Play] --> Q{At least 2 points,<br/>all reachable?}
+    Q -- no --> S1[Status: too few points, or which one is unreachable]
     Q -- yes --> K{Cartesian Mode?}
-    K -- yes --> L{Every point on the<br/>straight line reachable?}
-    L -- no --> S2[Status: crosses min or max reach]
-    L -- yes --> Plan
-    K -- no --> Plan[Plan: start angles + how far each joint turns<br/>shortest way around]
-    Plan --> Lock[Lock elbow / ghost / Cartesian]
-    Lock --> Loop[Each frame: t goes 0 to 1, eased]
-    Loop --> Branch{Cartesian?}
-    Branch -- yes --> CP[Point on the line at t, then IK]
-    Branch -- no --> JP[Angles = start + t × change]
-    CP --> Draw[Set arm, draw arm and ghost]
-    JP --> Draw
+    K -- no --> JP[Joint frames: start + eased t × change,<br/>shortest way around]
+    K -- yes --> L{Every straight<br/>segment reachable?}
+    L -- no --> S2[Status: which segment crosses min or max reach]
+    L -- yes --> SM{Smart solver?}
+    SM -- no --> CP[Line frames: point on the line<br/>at eased t, then IK]
+    SM -- yes --> SP[Line frames, slowed where a joint<br/>would pass 200°/s]
+    JP --> Lock[Work out joint speeds,<br/>lock the motion checkboxes]
+    CP --> Lock
+    SP --> Lock
+    Lock --> Loop[Next frame: set the arm]
+    Loop --> Alarm{Cartesian, warnings on, Smart solver off,<br/>and inside the caution zone?}
+    Alarm -- yes --> Stop[Singularity alarm: stop here, unlock controls]
+    Alarm -- no --> Draw[Draw arm and ghost, show joint speeds]
     Draw --> Last{Last frame?}
     Last -- no --> Loop
     Last -- yes --> Done[Sync sliders, unlock controls]
 ```
 
-Export runs the same frames forward and then backward (ping-pong) and writes each one into the GIF instead of showing it live.
+Export runs the same frames forward and then backward, retracing the path to P1, and writes each one into the GIF instead of showing it live. A path that would stop with an alarm can't be exported.
 
 ## Future plans
 
-- **Package as a Windows .exe** (PyInstaller, using `assets/icon.ico`).
-- **Teach mode:** a list of points (A → B → C → …) instead of only Start and End.
-- **3+ links:** an iterative IK solver (such as CCD) for arms with more than two links. The 2-link math stays as the fast exact path. This will also need a scrollable control panel, since each link adds a row of sliders. The elbow flip and ghost only make sense for 2 links.
+- **Physics monitoring:** the Jacobian, forces and torques, and link masses.
+
+## License
+
+[MIT](LICENSE)
