@@ -19,7 +19,17 @@ SINGULARITY_HELP = (
     "Nearby, a straight-line move needs the joints to spin very fast, so real robots stop with an alarm. "
     "Joint moves are fine: the joints just turn at their steady rate.\n\n"
     "Tick to shade the zones amber, mark risky straight-line stretches orange, "
-    "and stop Cartesian sweeps that enter them."
+    "and stop Cartesian sweeps that enter them (unless Smart solver is on)."
+)
+SMART_HELP = (
+    "Gets straight-line (Cartesian) sweeps through singularities instead of stopping there.\n\n"
+    "Wherever a joint would have to turn faster than 200°/s, the sweep slows down so it doesn't. "
+    "The hand still follows the same line, it just takes longer.\n\n"
+    "Joint sweeps never need it: even a half turn peaks below 200°/s."
+)
+SPEED_HELP = (
+    "How fast each joint is turning during a sweep, and the fastest it has turned so far in that sweep.\n"
+    "Red is over 200°/s, the speed Smart solver keeps straight-line sweeps under."
 )
 ELBOW_HELP = (
     "A 2-link arm can reach most points two ways: with the elbow bent one way or the other, "
@@ -81,11 +91,14 @@ class ArmApp:
         self.points = []                                # taught (x, y) points, in path order
         self.selected = None                            # index of the point picked in the list, or None
         self.last_arcs = {}                             # last good joint arc per segment, keyed by its two points
-        self.segments = []                              # sweep plan per segment, built by prepare_sweep
+        self.frames = []                                # every frame of the sweep, built by prepare_sweep
         # animation playing
         self.playing = False                            # playing status
         self.anim = None                                # holds FuncAnimation for player
-        self.n_frames = 60                              # number of frames to divide one sweep
+        self.n_frames = 60                              # number of frames to divide one segment (Smart solver can add more)
+        self.frame_ms = 25                              # milliseconds each frame is shown for
+        self.speed_limit = 200                          # degrees/s: Smart solver keeps every joint under this
+        self.peak_speeds = np.zeros(len(arm.links))     # fastest each joint has turned in the current sweep, degrees/s
         # export settings
         self.total_frames = self.n_frames               # frames in the current sweep (doubled for export's return trip)
         # setup Tk app
@@ -159,6 +172,29 @@ class ArmApp:
         self.delete_btn = tk.Button(buttons, text="Delete", width=6, command=self.delete_point)
         self.delete_btn.pack(side=tk.LEFT)
         self.panel_widgets = [self.point_list, self.up_btn, self.down_btn, self.delete_btn]
+        self.build_speed_readout(panel)
+
+    def build_speed_readout(self, parent):
+        """
+        Table under the points list: one row per joint with its speed now and its peak in the current sweep
+        """
+        table = tk.Frame(parent)
+        table.pack(fill=tk.X, pady=(12, 0))
+        title = tk.Label(table, text="Joint speed (°/s)", font=("TkDefaultFont", 10, "bold"))
+        title.grid(row=0, column=0, columnspan=3, sticky="w")
+        tk.Label(table, text="now").grid(row=1, column=1, sticky="e")
+        tk.Label(table, text="peak").grid(row=1, column=2, sticky="e")
+        self.speed_labels = []      # (now, peak) labels per joint
+        for i in range(len(self.arm.links)):
+            tk.Label(table, text=f"Joint {i + 1}").grid(row=i + 2, column=0, sticky="w")
+            row = []
+            for column in (1, 2):
+                label = tk.Label(table, text="0", width=6, anchor="e", font=("Consolas", 10))
+                label.grid(row=i + 2, column=column, sticky="e")
+                row.append(label)
+            self.speed_labels.append(row)
+        self.speed_fg = title.cget("fg")
+        self.speed_tooltip = Tooltip(title, SPEED_HELP)
 
     def build_controls(self, parent):
         """
@@ -270,6 +306,15 @@ class ArmApp:
             sing_box.pack(side=tk.LEFT, padx=(30, 0))
             self.motion_widgets.append(sing_box)
             self.tooltips.append(Tooltip(sing_box, SINGULARITY_HELP))   # hover to learn what a singularity is
+
+        # smart solver on/off: slow straight-line sweeps down near singularities instead of alarm-stopping
+        self.smart_var = tk.BooleanVar(value=False)
+        if len(self.arm.links) == 2:
+            smart_box = tk.Checkbutton(mode_frame, text="Smart solver", variable=self.smart_var,
+                                       command=self.on_smart_toggle)
+            smart_box.pack(side=tk.LEFT, padx=(15, 0))
+            self.motion_widgets.append(smart_box)
+            self.tooltips.append(Tooltip(smart_box, SMART_HELP))
 
         # status text, on its own row under the mode (export progress and save location)
         self.status_var = tk.StringVar(value="Manual mode: click the plot, or jog and Add point, to build a path. Then switch to Animate to play it")
@@ -548,20 +593,23 @@ class ArmApp:
         """
         Checkbox clicked: switch the elbow solution, bending the arm the other way with the hand staying where it is
         """
-        if self.elbow_var.get():
-            elbow = -1
-        else:
-            elbow = +1
+        elbow = -1 if self.elbow_var.get() else +1
+        self.set_elbow_choice(elbow)
 
-        self.solver.elbow_choice = elbow
-        self.ghost_solver.elbow_choice = -elbow
-        self.refresh_path()
-
-        # the sliders can already have bent the elbow to the chosen side: then there's nothing to flip
+        # straight or fully folded, there is no other side to flip to
         if np.sin(self.arm.get_angles()[1]) * elbow < 0:
             self.arm.set_angles(self.arm.mirrored_angles())
             self.sync_sliders_from_arm()
         self.redraw_from_arm()
+
+    def set_elbow_choice(self, elbow):
+        """
+        Use elbow side +1 or -1 from now on: both solvers, the Flip elbow checkbox and the path preview
+        """
+        self.solver.elbow_choice = elbow
+        self.ghost_solver.elbow_choice = -elbow
+        self.elbow_var.set(elbow == -1)     # setting it from code doesn't trigger on_elbow_toggle
+        self.refresh_path()
 
     def on_ghost_toggle(self):
         """
@@ -582,9 +630,21 @@ class ArmApp:
         self.refresh_path()             # adds or removes the orange stretches
         self.canvas.draw_idle()
         if on:
-            self.show_status("Singularity warnings on: straight-line moves stop with an alarm in the amber zone")
+            if self.smart_var.get():
+                self.show_status("Singularity warnings on: zones shown, but Smart solver slows down instead of stopping")
+            else:
+                self.show_status("Singularity warnings on: straight-line moves stop with an alarm in the amber zone")
         else:
             self.show_status("Singularity warnings off: straight-line moves play through the zone (watch the meter)")
+
+    def on_smart_toggle(self):
+        """
+        Checkbox clicked: slow Cartesian sweeps down near singularities, or not. Takes effect on the next sweep
+        """
+        if self.smart_var.get():
+            self.show_status(f"Smart solver on: straight-line moves slow down to keep joints under {self.speed_limit}°/s")
+        else:
+            self.show_status("Smart solver off: straight-line moves play at normal speed")
 
     def on_cartesian_toggle(self):
         """
@@ -631,33 +691,94 @@ class ArmApp:
                     return False
         self.play_cartesian = self.cartesian_var.get()
 
+        self.play_smart = self.play_cartesian and self.smart_var.get()
+
         # straight-line segments that pass near a singularity: allowed, but the arm will alarm-stop there
+        # (Smart solver slows down instead, so it never stops)
         self.caution_segments = []
-        if self.play_cartesian:
+        if self.play_cartesian and not self.play_smart:
             self.caution_segments = [k for k in range(len(self.points) - 1)
                                      if self.cartesian_caution_runs(self.points[k], self.points[k + 1])]
 
-        arm_plan = self.plan_path(self.solver)
-        ghost_plan = None
-        if len(self.arm.links) == 2:
-            ghost_plan = self.plan_path(self.ghost_solver, [delta for _, delta in arm_plan])
-
-        # one entry per segment: its two end points, plus where the joints start and how far they turn
-        self.segments = []
-        for k, (start_array, delta) in enumerate(arm_plan):
-            ghost_start, ghost_delta = ghost_plan[k] if ghost_plan else (None, None)
-            self.segments.append({
-                "a": np.array(self.points[k]), "b": np.array(self.points[k + 1]),
-                "start": start_array, "delta": delta,
-                "ghost_start": ghost_start, "ghost_delta": ghost_delta,
-            })
+        self.frames = self.build_frames()
 
         self.last_target = self.points[-1]
         if self.caution_segments:
             k = self.caution_segments[0]
             self.show_status(f"Warning: P{k + 1} to P{k + 2} passes near a singularity. "
                              "The arm will stop there with an alarm")
+        elif self.play_smart:
+            normal = (len(self.points) - 1) * self.n_frames
+            if len(self.frames) > normal:
+                self.show_status(f"Smart solver: slowed to {len(self.frames) * self.frame_ms / 1000:.1f} s "
+                                 f"(normally {normal * self.frame_ms / 1000:.1f} s)")
+            else:
+                self.show_status("Smart solver: no slowing needed on this path")
         return True
+
+    def build_frames(self):
+        """
+        Work out every frame of the sweep ahead of time, as a list of dicts:
+        segment (index), angles, ghost (its angles, or None to mirror the arm), speeds (degrees/s per joint)
+        and moving (False on a segment's first and last frame, where the arm stands at a point)
+        """
+        eased = self.eased_times()
+        segments = []                       # per segment: (arm poses, ghost poses)
+        if self.play_cartesian:
+            for a, b in zip(self.points, self.points[1:]):
+                if self.play_smart:
+                    poses = self.slowed_line(a, b)
+                else:
+                    poses = [np.array(self.solver.solve(self.arm, p)) for p in self.line_points(a, b)]
+                segments.append((poses, [None] * len(poses)))
+        else:
+            arm_plan = self.plan_path(self.solver)
+            ghost_plan = None
+            if len(self.arm.links) == 2:
+                ghost_plan = self.plan_path(self.ghost_solver, [delta for _, delta in arm_plan])
+            for k, (start, delta) in enumerate(arm_plan):
+                poses = [start + t * delta for t in eased]
+                ghosts = [None] * len(poses)
+                if ghost_plan:
+                    ghost_start, ghost_delta = ghost_plan[k]
+                    ghosts = [ghost_start + t * ghost_delta for t in eased]
+                segments.append((poses, ghosts))
+
+        frames = []
+        previous = segments[0][0][0]
+        for k, (poses, ghosts) in enumerate(segments):
+            for n, (angles, ghost) in enumerate(zip(poses, ghosts)):
+                # speed = how far each joint turned since the last frame / how long a frame lasts
+                turned = np.abs(self.wrap(angles - previous))
+                frames.append({
+                    "segment": k, "angles": angles, "ghost": ghost,
+                    "speeds": np.degrees(turned) / (self.frame_ms / 1000),
+                    "moving": 0 < n < len(poses) - 1,
+                })
+                previous = angles
+        return frames
+
+    def slowed_line(self, a, b):
+        """
+        Smart solver: joint angles for each frame of the straight line a -> b, slowed so no joint passes speed_limit.
+        1. Cut the normal eased motion into small steps (20 per frame) and solve IK at each.
+        2. Each step takes its normal time, or longer if a joint needs it: time = angle turned / speed limit.
+        3. Add the times up, then read the joint angles off at every frame.
+        Slows only where it has to. Crossing the base itself, the shoulder must turn half a circle on the spot:
+        step 3 turns it there at the limit instead of jumping
+        """
+        steps_per_frame = 20
+        points = self.line_points(a, b, (self.n_frames - 1) * steps_per_frame + 1)
+        angles = np.array([self.solver.solve(self.arm, p) for p in points])
+        angles = np.unwrap(angles, axis=0)                          # no jumps of a full turn between steps
+        frame_time = self.frame_ms / 1000
+        turned = np.abs(np.diff(angles, axis=0)).max(axis=1)        # per step, the joint that turns the most
+        step_times = np.maximum(frame_time / steps_per_frame, turned / np.radians(self.speed_limit))
+        clock = np.concatenate([[0], np.cumsum(step_times)])        # the time each step is reached
+        count = int(np.ceil(clock[-1] / frame_time - 1e-6)) + 1     # -1e-6: rounding mustn't add a frame
+        times = np.arange(count) * frame_time
+        joints = [np.interp(times, clock, angles[:, i]) for i in range(angles.shape[1])]
+        return list(np.array(joints).T)
 
     def on_play(self):
         """
@@ -667,16 +788,17 @@ class ArmApp:
             return
 
         self.view.set_alarm(None)
+        self.reset_speeds()
         self.playing = True
         for widget in self.motion_widgets:      # toggling these mid-sweep makes the arm jump
             self.set_enabled(widget, False)
         # set up library FuncAnimation API
-        self.total_frames = len(self.segments) * self.n_frames
+        self.total_frames = len(self.frames)
         self.anim = FuncAnimation(
             self.view.fig,
             self.animate_frame,
             frames=self.total_frames,
-            interval=25,
+            interval=self.frame_ms,
             repeat=False,
         )
 
@@ -809,8 +931,7 @@ class ArmApp:
         """
         if len(self.arm.links) != 2 or not self.sing_var.get():
             return []
-        a, b = np.array(a), np.array(b)
-        samples = [a + t * (b - a) for t in (self.ease(i / (self.n_frames - 1)) for i in range(self.n_frames))]
+        samples = self.line_points(a, b)
         inside = []
         for point in samples:
             angles = self.solver.solve(self.arm, point)
@@ -832,53 +953,62 @@ class ArmApp:
 
     def animate_frame(self, i):
         """
-        Draw frame i of the sweep. Each segment gets n_frames frames, eased, so the arm stops briefly at each point.
+        Draw frame i of the sweep, worked out ahead by build_frames.
         In ping-pong (export) the second half counts back down, retracing the path to P1.
         i is the loop counter passed by FuncAnimation
         """
-        path_frames = len(self.segments) * self.n_frames
+        path_frames = len(self.frames)
         if i < path_frames:
             j = i                               # going out: P1 -> last point
         else:
             j = (2 * path_frames - 1) - i       # coming back: count the frame numbers back down
 
-        k, local = divmod(j, self.n_frames)     # which segment, and which frame within it
-        t = self.ease(local / (self.n_frames - 1))
-        seg = self.segments[k]
+        frame = self.frames[j]
+        self.arm.set_angles(frame["angles"])
 
-        if self.play_cartesian:
-            point = seg["a"] + t * (seg["b"] - seg["a"])
-            angles = self.solver.solve(self.arm, point)
-            ghost_angles = self.ghost_solver.solve(self.arm, point)
-            # like a real robot: a straight-line move that reaches the caution zone stops with an alarm.
-            # Not checked on the segment's own end frames, so the alarm comes from moving, not from standing at a point
-            margin = self.arm.singularity_margin(angles)
-            if (self.sing_var.get() and margin is not None and margin < self.caution_margin
-                    and 0 < local < self.n_frames - 1):
-                self.singularity_alarm(point, angles, k, margin)
+        # like a real robot: a straight-line move that reaches the caution zone stops with an alarm.
+        # Not checked on the segment's own end frames, so the alarm comes from moving, not from standing at a point
+        if self.play_cartesian and not self.play_smart and self.sing_var.get() and frame["moving"]:
+            margin = self.arm.singularity_margin()
+            if margin is not None and margin < self.caution_margin:
+                self.singularity_alarm(frame["segment"], margin)
                 return
-        else:
-            angles = seg["start"] + t * seg["delta"]
-            ghost_angles = None
-            if seg["ghost_start"] is not None:
-                ghost_angles = seg["ghost_start"] + t * seg["ghost_delta"]
-        self.arm.set_angles(angles)
 
-        self.redraw_from_arm(ghost_angles)
+        self.show_speeds(frame["speeds"])
+        self.redraw_from_arm(frame["ghost"])
 
         if i == self.total_frames - 1:
             self.playing = False                        # end playing
+            self.show_speeds(np.zeros(len(self.arm.links)))     # standing still again; the peaks stay
             self.sync_sliders_from_arm()
             for widget in self.motion_widgets:          # sweep over: unlock elbow, ghost, Cartesian
                 self.set_enabled(widget, True)
 
-    def singularity_alarm(self, point, angles, k, margin):
+    def reset_speeds(self):
         """
-        Stop a straight-line sweep where it entered the caution zone, mark the spot and explain
+        New sweep: forget the last one's peak speeds
         """
+        self.peak_speeds = np.zeros(len(self.arm.links))
+        self.show_speeds(np.zeros(len(self.arm.links)))
+
+    def show_speeds(self, speeds):
+        """
+        Show each joint's speed (degrees/s) and raise its peak if this beats it. Red = over the speed limit
+        """
+        self.peak_speeds = np.maximum(self.peak_speeds, speeds)
+        for labels, now, peak in zip(self.speed_labels, speeds, self.peak_speeds):
+            for label, value in zip(labels, (now, peak)):
+                over = value > self.speed_limit + 0.5       # half a degree of slack for rounding
+                label.config(text=f"{value:.0f}", fg="#d62728" if over else self.speed_fg)
+
+    def singularity_alarm(self, k, margin):
+        """
+        Stop a straight-line sweep where the arm is now, just inside the caution zone, mark the spot and explain
+        """
+        point = self.arm.end_effector()
+        self.show_speeds(np.zeros(len(self.arm.links)))
         if self.anim is not None and self.anim.event_source is not None:
             self.anim.event_source.stop()
-        self.arm.set_angles(angles)
         self.view.set_alarm(point)
         self.last_target = (float(point[0]), float(point[1]))
         self.playing = False
@@ -887,7 +1017,20 @@ class ArmApp:
             self.set_enabled(widget, True)
         self.redraw_from_arm()
         self.show_status(f"SINGULARITY ALARM between P{k + 1} and P{k + 2}: elbow {margin:.0f}° from straight/folded. "
-                         "Use joint moves or move the points")
+                         "Use Smart solver or joint moves")
+
+    def eased_times(self, count=None):
+        """
+        Progress along a segment (0 to 1, eased) at count evenly spaced moments, by default one per frame
+        """
+        return self.ease(np.linspace(0, 1, count or self.n_frames))
+
+    def line_points(self, a, b, count=None):
+        """
+        Where the hand is along the straight line a -> b at each of those moments
+        """
+        a, b = np.array(a), np.array(b)
+        return [a + t * (b - a) for t in self.eased_times(count)]
 
     def ease(self, t):
         """
@@ -904,10 +1047,11 @@ class ArmApp:
         if self.caution_segments:
             k = self.caution_segments[0]
             self.show_status(f"Can't export: P{k + 1} to P{k + 2} would stop with a singularity alarm. "
-                             "Use joint moves or move the points")
+                             "Use Smart solver or joint moves")
             return
 
-        self.total_frames = 2 * len(self.segments) * self.n_frames     # twice the path: out and back
+        self.reset_speeds()
+        self.total_frames = 2 * len(self.frames)        # twice the path: out and back
         self.last_target = self.points[0]       # the return trip ends back at P1
 
         export_dir = Path.home() / "Pictures" / "ArmSim"
@@ -920,7 +1064,7 @@ class ArmApp:
         self.root.update_idletasks()
 
         # plain loop instead of FuncAnimation: no timer, so nothing replays after saving
-        writer = PillowWriter(fps=40)
+        writer = PillowWriter(fps=1000 / self.frame_ms)
         with writer.saving(self.view.fig, str(path), dpi=100):
             for i in range(self.total_frames):
                 self.animate_frame(i)
@@ -1023,6 +1167,12 @@ class ArmApp:
                 self.slider_degrees[i] = angle_value
                 angle_list[i] = np.radians(angle_value)
                 self.last_target = None         # moved by hand: let go of the last clicked point
+                if i == 1 and len(self.arm.links) == 2:
+                    # elbow dragged past straight (or fully folded): Flip elbow follows, so jogging
+                    # and sweeps carry on with the side the arm is really on
+                    side = np.sign(np.sin(angle_list[1]))
+                    if side == -self.solver.elbow_choice:
+                        self.set_elbow_choice(int(side))
         # grab every length from all length sliders
         for length_slider in self.length_sliders:
             length_value = length_slider.get()
