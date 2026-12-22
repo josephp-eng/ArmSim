@@ -18,7 +18,7 @@ SINGULARITY_HELP = (
     "move in one direction (along the arm), however fast the joints turn.\n\n"
     "Nearby, a straight-line move needs the joints to spin very fast, so real robots stop with an alarm. "
     "Joint moves are fine: the joints just turn at their steady rate.\n\n"
-    "Tick to shade the zones amber, mark risky straight-line stretches orange, "
+    "Check to shade the zones amber, mark risky straight-line stretches orange, "
     "and stop Cartesian sweeps that enter them (unless Smart solver is on)."
 )
 SMART_HELP = (
@@ -33,7 +33,7 @@ SPEED_HELP = (
 )
 ELBOW_HELP = (
     "A 2-link arm can reach most points two ways: with the elbow bent one way or the other, "
-    "like mirror images. Tick to switch which one the arm uses.\n\n"
+    "like mirror images. Check to switch which one the arm uses.\n\n"
     "Both put the hand in the same place, but the arcs between points (joint sweeps) can differ."
 )
 GHOST_HELP = (
@@ -49,9 +49,9 @@ MODE_HELP = {
 }
 CARTESIAN_HELP = (
     "How the arm travels between points.\n\n"
-    "Unticked (joint sweep): every joint turns at a steady rate from one pose to the next. "
+    "Unchecked (joint sweep): every joint turns at a steady rate from one pose to the next. "
     "The hand follows a curve (the dotted arc), and it never trips over singularities.\n\n"
-    "Ticked (Cartesian): the hand moves in a straight line, with IK solved on every frame. "
+    "Checked (Cartesian): the hand moves in a straight line, with IK solved on every frame. "
     "The joints speed up and slow down to keep it straight, so a line through the hole near the base "
     "or past full reach is impossible (drawn red)."
 )
@@ -63,14 +63,14 @@ LINKS_HELP = (
     "Add a link to the end of the arm, or take the last one off. 2 to 6 links.\n\n"
     "Scroll the slider area to reach the links that don't fit."
 )
-# why some tools are greyed out with 3+ links: shown when hovering over them or clicking them
+# why some tools are grayed out with 3+ links: shown when hovering over them or clicking them
 MANY_ELBOWS = (
-    "Greyed out with 3+ links.\n\n"
+    "Grayed out with 3+ links.\n\n"
     "A 2-link arm has exactly two ways to reach a point, so there is one other elbow to flip to or show. "
     "With 3 or more links there are infinitely many ways, so there is no single \"other\" one."
 )
 MANY_SINGULARITIES = (
-    "Greyed out with 3+ links.\n\n"
+    "Grayed out with 3+ links.\n\n"
     "These tools judge the arm by its one elbow angle, and each angle matches one distance from the base. "
     "That's what the zones on the plot are.\n\n"
     "Longer arms can still be singular, but only when every link lies along one line. That depends on all the "
@@ -102,7 +102,7 @@ class ArmApp:
         # singularity zones, as the elbow's distance in degrees from straight (0) or fully folded (180)
         self.caution_margin = 15                        # inside this: amber band, orange path, alarm on straight-line moves
         self.danger_margin = 5                          # inside this: the meter turns red
-        self.view.caution_margin = None                 # zone hidden until Singularity warnings is ticked
+        self.view.caution_margin = None                 # zone hidden until Singularity warnings is checked
         # taught path: P1 -> P2 -> P3 ...
         self.last_target = None                         # point the hand is held on when a length changes, or None
         self.points = []                                # taught (x, y) points, in path order
@@ -129,7 +129,7 @@ class ArmApp:
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)   # run on_close when the window's X is clicked
         self.build_canvas(self.root)
         self.build_controls(self.root)
-        self.root.resizable(False, False)   # fixed size: no dragging the edges, maximize button greyed out
+        self.root.resizable(False, False)   # fixed size: no dragging the edges, maximize button grayed out
 
     def set_icon(self):
         """
@@ -335,7 +335,7 @@ class ArmApp:
         # hand position read out
         self.hand_readout = tk.StringVar(value="")
         hand_label = tk.Label(self.jog_frame, textvariable=self.hand_readout, anchor="w")
-        hand_label.grid(row=3, column=0, columnspan=3, padx=5)      # no sticky: centred under the pad
+        hand_label.grid(row=3, column=0, columnspan=3, padx=5)      # no sticky: centered under the pad
         # singularity meter: a bar that shrinks and changes color as the elbow nears straight or fully folded
         meter_frame = tk.Frame(self.jog_frame)
         meter_frame.grid(row=4, column=0, columnspan=4, pady=(2, 4))
@@ -370,15 +370,15 @@ class ArmApp:
 
         # tools that only make sense with exactly 2 links
         self.two_link_widgets = [elbow_box, ghost_box, sing_box]
-        self.remembered_ticks = None        # Show ghost and Singularity warnings as they were before the 3rd link
+        self.remembered_checks = None        # Show ghost and Singularity warnings as they were before the 3rd link
 
-        # which widgets each mode turns on (the other mode greys them out). Manual also has the link sliders
+        # which widgets each mode turns on (the other mode grays them out). Manual also has the link sliders
         self.manual_widgets = ([clear_button, jog_x_r, jog_x_l, jog_y_up, jog_y_down,
                                 self.jog_step, add_point_btn, update_point_btn]
                                + self.panel_widgets)
         self.animate_widgets = [play_button, export_button]
 
-        # a greyed-out widget ignores clicks silently, so listen for the click itself and explain why
+        # a grayed-out widget ignores clicks silently, so listen for the click itself and explain why
         for widget in (jog_x_r, jog_x_l, jog_y_up, jog_y_down, self.jog_step):
             widget.bind("<Button-1>", lambda e: self.on_locked_click(
                 e, "Animate mode: jog is locked. Switch to Manual to move the arm"), add="+")
@@ -418,7 +418,7 @@ class ArmApp:
         self.length_sliders = []
         self.slider_degrees = []    # last known value of each angle slider, to tell a user's drag from our own set()
         self.build_link_rows()
-        # colours a slider goes back to when it's unlocked (locked ones are drawn grey)
+        # colors a slider goes back to when it's unlocked (locked ones are drawn gray)
         self.slider_fg = self.angle_sliders[0].cget("fg")
         self.slider_trough = self.angle_sliders[0].cget("troughcolor")
 
@@ -486,13 +486,13 @@ class ArmApp:
 
     def add_two_link_tip(self, widget, text, many_links_text):
         """
-        Tooltip for a tool that needs exactly 2 links: it explains itself, or why it's greyed out with 3+
+        Tooltip for a tool that needs exactly 2 links: it explains itself, or why it's grayed out with 3+
         """
         self.two_link_tips.append((Tooltip(widget, text), text, many_links_text))
 
     def why_locked(self, widget):
         """
-        Status line text for a greyed-out motion setting or link button
+        Status line text for a grayed-out motion setting or link button
         """
         if self.playing:
             return "Sweep playing: wait for it to finish before changing these settings"
@@ -500,7 +500,7 @@ class ArmApp:
             return f"{self.max_links} links is the most this arm can have"
         if widget is self.remove_link_btn:
             return f"The arm needs at least {self.min_links} links"
-        return "Greyed out with 3+ links: this tool needs exactly one elbow. Hover over it to see why"
+        return "Grayed out with 3+ links: this tool needs exactly one elbow. Hover over it to see why"
 
     def update_locks(self):
         """
@@ -514,18 +514,18 @@ class ArmApp:
 
     def update_link_tools(self):
         """
-        Fit the 2-link tools to the number of links: with 3+ they are unticked, greyed out and their hover text
+        Fit the 2-link tools to the number of links: with 3+ they are unchecked, grayed out and their hover text
         says why. Back at 2 links they return as they were
         """
         two_links = len(self.arm.links) == 2
-        if not two_links and self.remembered_ticks is None:
-            self.remembered_ticks = (self.ghost_var.get(), self.sing_var.get())
+        if not two_links and self.remembered_checks is None:
+            self.remembered_checks = (self.ghost_var.get(), self.sing_var.get())
             self.ghost_var.set(False)
             self.sing_var.set(False)
             self.elbow_var.set(False)
-        elif two_links and self.remembered_ticks is not None:
-            ghost, warnings = self.remembered_ticks
-            self.remembered_ticks = None
+        elif two_links and self.remembered_checks is not None:
+            ghost, warnings = self.remembered_checks
+            self.remembered_checks = None
             self.ghost_var.set(ghost)
             self.sing_var.set(warnings)
         self.view.caution_margin = self.caution_margin if self.sing_var.get() else None
@@ -591,7 +591,7 @@ class ArmApp:
 
     def on_locked_click(self, event, message):
         """
-        Click on any control: if it's greyed out by the current mode, say why in the status line
+        Click on any control: if it's grayed out by the current mode, say why in the status line
         """
         if str(event.widget.cget("state")) == "disabled":
             self.show_status(message)
@@ -612,7 +612,7 @@ class ArmApp:
 
     def apply_mode(self):
         """
-        Grey out the widgets that don't belong to the current mode
+        Gray out the widgets that don't belong to the current mode
         """
         manual = self.mode_var.get() == "manual"
         for widget in self.angle_sliders + self.length_sliders + self.manual_widgets:
@@ -624,18 +624,18 @@ class ArmApp:
 
     def set_enabled(self, widget, enabled):
         """
-        Enable or grey out one widget. The step Spinbox goes back to readonly (arrows only) rather than typeable
+        Enable or gray out one widget. The step Spinbox goes back to readonly (arrows only) rather than typeable
         """
         if not enabled:
             if widget is self.point_list:
-                widget.selection_clear(0, tk.END)   # selection highlight would hide the greyed-out text
+                widget.selection_clear(0, tk.END)   # selection highlight would hide the grayed-out text
             widget.config(state="disabled")
         elif widget is self.jog_step:
             widget.config(state="readonly")
         else:
             widget.config(state="normal")
 
-        # a disabled Scale looks almost the same as a live one, so grey its text and trough too
+        # a disabled Scale looks almost the same as a live one, so gray its text and trough too
         if isinstance(widget, tk.Scale):
             if enabled:
                 widget.config(fg=self.slider_fg, troughcolor=self.slider_trough)
@@ -728,7 +728,7 @@ class ArmApp:
 
     def move_point(self, step):
         """
-        Up (-1) / Down (+1) buttons: swap the selected point with its neighbour in the path order
+        Up (-1) / Down (+1) buttons: swap the selected point with its neighbor in the path order
         """
         if self.selected is None:
             self.show_status("Select a point in the list first")

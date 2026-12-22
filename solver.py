@@ -81,7 +81,7 @@ class IKSolver:
         curl = np.ones(len(lengths))
         zigzag = np.where(np.arange(len(lengths)) % 2 == 0, -1.0, 1.0)
         curl[0] = zigzag[0] = 0.0                               # the shoulder only aims the arm, it isn't a bend
-        # At the very edge of reach only one pose exists: fully stretched or fully folded towards the target
+        # At the very edge of reach only one pose exists: fully stretched or fully folded toward the target
         edges = self._edge_poses(lengths, target)
         attempts = [(start, 0.02), (start, 0.1)]
         attempts += [(pose, size) for size in (0, 0.0005, 0.02) for pose in edges]

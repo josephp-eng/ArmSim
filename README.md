@@ -17,8 +17,8 @@ A planar robot arm simulator with 2 to 6 links. Move the arm by hand, click a ta
   - *Cartesian*: the hand moves in a straight line, solving IK on every frame.
 - **Path preview:** a dotted line shows the route before you play it. It turns red when the sweep can't be done (for example, a straight line that crosses the unreachable zone near the base).
 - **Smooth motion:** sweeps ease in and out instead of starting and stopping abruptly.
-- **Singularity warnings:** a live meter shows how close the elbow is to straight or fully folded, and the zones near them are shaded amber on the plot. A straight-line segment that passes through a zone is drawn orange. If you play it anyway, the arm stops there with a singularity alarm, like an industrial robot. Joint moves pass through without trouble. The zones and alarm are off by default: tick **Singularity warnings** to turn them on. 2 links only.
-- **Smart solver:** tick it and straight-line sweeps slow down near singularities instead of stopping, so no joint turns faster than 200°/s. Off by default.
+- **Singularity warnings:** a live meter shows how close the elbow is to straight or fully folded, and the zones near them are shaded amber on the plot. A straight-line segment that passes through a zone is drawn orange. If you play it anyway, the arm stops there with a singularity alarm, like an industrial robot. Joint moves pass through without trouble. The zones and alarm are off by default: check **Singularity warnings** to turn them on. 2 links only.
+- **Smart solver:** check it and straight-line sweeps slow down near singularities instead of stopping, so no joint turns faster than 200°/s. Off by default.
 - **Joint speed readout:** each joint's speed during a sweep and its peak, in degrees per second. Over 200°/s shows in red.
 - **Hover help:** rest the mouse on a setting for a short explanation of it.
 - **GIF export:** writes the path out and back (P1 → … → last → … → P1) as a loop to `Pictures/ArmSim/`.
@@ -56,7 +56,7 @@ Flip elbow, Show ghost, Cartesian Mode, Singularity warnings, Smart solver and t
 
 ### With 3 or more links
 
-Some tools need exactly 2 links and are greyed out otherwise. Hover over one to see why.
+Some tools need exactly 2 links and are grayed out otherwise. Hover over one to see why.
 
 | Tool | Why it needs 2 links |
 |---|---|
