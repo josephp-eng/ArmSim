@@ -31,16 +31,22 @@ The .exe isn't code-signed, so the first time you run it Windows may show "Windo
 
 ## Running from source
 
-Needs Python 3 with Tkinter (included with the standard Windows/macOS installers), plus:
+Needs Python 3 with Tkinter (included with the standard Windows/macOS installers), plus NumPy 2 or newer, matplotlib and Pillow:
 
 ```
-pip install numpy matplotlib pillow
+pip install -r requirements.txt
 ```
 
 Then:
 
 ```
 python app.py
+```
+
+To run the tests, which check the math without opening a window:
+
+```
+python -m unittest
 ```
 
 ## Using it
@@ -232,6 +238,7 @@ A sweep of $N$ frames has 60 per segment, plus any that Smart solver adds. The G
 | `view.py` | `ArmView`: draws the arm, ghost, markers and paths with matplotlib. Only draws, never decides. |
 | `app.py` | `ArmApp`: the Tk window, the buttons, planning the sweeps and all the decisions. Connects the others. |
 | `tooltip.py` | `Tooltip`: the small help box that appears when the mouse rests on a control. |
+| `test_armsim.py` | Tests for the arm, the solver and the straight-line check. |
 
 ```mermaid
 flowchart LR
