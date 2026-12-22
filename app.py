@@ -59,6 +59,23 @@ METER_HELP = (
     "How far the elbow is from straight or fully folded: 90° is as far as possible, 0° is singular.\n"
     "Green is clear, amber is inside the caution zone (under 15°), red is very close (under 5°)."
 )
+LINKS_HELP = (
+    "Add a link to the end of the arm, or take the last one off. 2 to 6 links.\n\n"
+    "Scroll the slider area to reach the links that don't fit."
+)
+# why some tools are greyed out with 3+ links: shown when hovering over them or clicking them
+MANY_ELBOWS = (
+    "Greyed out with 3+ links.\n\n"
+    "A 2-link arm has exactly two ways to reach a point, so there is one other elbow to flip to or show. "
+    "With 3 or more links there are infinitely many ways, so there is no single \"other\" one."
+)
+MANY_SINGULARITIES = (
+    "Greyed out with 3+ links.\n\n"
+    "These tools judge the arm by its one elbow angle, and each angle matches one distance from the base. "
+    "That's what the zones on the plot are.\n\n"
+    "Longer arms can still be singular, but only when every link lies along one line. That depends on all the "
+    "joints together, so there is no fixed zone to draw. Smart solver still works: it watches joint speed instead."
+)
 
 
 def resource_path(relative):
@@ -89,6 +106,7 @@ class ArmApp:
         # taught path: P1 -> P2 -> P3 ...
         self.last_target = None                         # point the hand is held on when a length changes, or None
         self.points = []                                # taught (x, y) points, in path order
+        self.poses = []                                 # joint angles each point was taught with (used with 3+ links)
         self.selected = None                            # index of the point picked in the list, or None
         self.last_arcs = {}                             # last good joint arc per segment, keyed by its two points
         self.frames = []                                # every frame of the sweep, built by prepare_sweep
@@ -101,6 +119,9 @@ class ArmApp:
         self.peak_speeds = np.zeros(len(arm.links))     # fastest each joint has turned in the current sweep, degrees/s
         # export settings
         self.total_frames = self.n_frames               # frames in the current sweep (doubled for export's return trip)
+        # links that can be added or removed while running
+        self.min_links = 2
+        self.max_links = 6
         # setup Tk app
         self.root = tk.Tk()
         self.root.title("ArmSim")
@@ -158,9 +179,9 @@ class ArmApp:
         panel.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 12), pady=12)
         tk.Label(panel, text="Points", font=("TkDefaultFont", 10, "bold")).pack(anchor="w")
         # exportselection=False: clicking elsewhere (e.g. the Step box) doesn't clear the list's selection
-        self.point_list = tk.Listbox(panel, width=18, height=14, exportselection=False,
+        self.point_list = tk.Listbox(panel, width=18, height=4, exportselection=False,
                                      activestyle="none", font=("Consolas", 10))
-        self.point_list.pack(fill=tk.Y, expand=True)
+        self.point_list.pack(fill=tk.Y, expand=True)       # starts small and stretches: the speed rows below need room
         self.point_list.bind("<<ListboxSelect>>", self.on_point_select)
 
         buttons = tk.Frame(panel)
@@ -184,112 +205,89 @@ class ArmApp:
         title.grid(row=0, column=0, columnspan=3, sticky="w")
         tk.Label(table, text="now").grid(row=1, column=1, sticky="e")
         tk.Label(table, text="peak").grid(row=1, column=2, sticky="e")
+        self.speed_table = table
+        self.speed_rows = []        # every widget in the joint rows, so they can be replaced
         self.speed_labels = []      # (now, peak) labels per joint
+        self.speed_fg = title.cget("fg")
+        self.speed_tooltip = Tooltip(title, SPEED_HELP)
+        self.build_speed_rows()
+
+    def build_speed_rows(self):
+        """
+        One row per joint in the speed table. Called again when a link is added or removed
+        """
+        for widget in self.speed_rows:
+            widget.destroy()
+        self.speed_rows = []
+        self.speed_labels = []
         for i in range(len(self.arm.links)):
-            tk.Label(table, text=f"Joint {i + 1}").grid(row=i + 2, column=0, sticky="w")
+            name = tk.Label(self.speed_table, text=f"Joint {i + 1}")
+            name.grid(row=i + 2, column=0, sticky="w")
             row = []
             for column in (1, 2):
-                label = tk.Label(table, text="0", width=6, anchor="e", font=("Consolas", 10))
+                label = tk.Label(self.speed_table, text="0", width=6, anchor="e", font=("Consolas", 10))
                 label.grid(row=i + 2, column=column, sticky="e")
                 row.append(label)
             self.speed_labels.append(row)
-        self.speed_fg = title.cget("fg")
-        self.speed_tooltip = Tooltip(title, SPEED_HELP)
+            self.speed_rows += [name] + row
 
     def build_controls(self, parent):
         """
-        Create one tk.Scale row per link ordered in a list with angle and length sliders
+        Everything under the plot: link sliders, jog pad, buttons, mode row and status line
         """
         self.controls_frame = tk.Frame(master=parent)
         self.controls_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(12, 8))   # (top, bottom) gap; top keeps +Y off the plot
         # share spare width evenly between the 6 columns instead of leaving it all on the right
         for column in range(6):
             self.controls_frame.columnconfigure(column, weight=1)
-        self.angle_sliders = []
-        self.length_sliders = []
-        self.slider_degrees = []    # last known value of each angle slider, to tell a user's drag from our own set()
-
-        for i, link in enumerate(self.arm.links):
-            # column 0: name
-            tk.Label(self.controls_frame,text=f"Link {i+1}").grid(row=i, column=0, padx=5)
-
-            # column 1: angle (degrees externally, radians internally)
-            angle = tk.Scale(
-                self.controls_frame,
-                from_=-180.0,
-                to=180.0,
-                resolution=0.1,
-                orient=tk.HORIZONTAL,
-                label="angle (deg)",
-                command=self.update_plot
-            )
-
-            angle.set(np.degrees(link.angle))
-            angle.grid(row=i, column=1, padx=5)
-            self.angle_sliders.append(angle)
-            self.slider_degrees.append(angle.get())
-
-            # column 2: length
-            length = tk.Scale(
-                self.controls_frame,
-                from_=0.1,
-                to=3.0,
-                resolution=0.1,
-                orient=tk.HORIZONTAL,
-                label="length",
-                command=self.on_length_change
-            )
-
-            length.set(link.length)
-            length.grid(row=i, column=2, padx=5)
-            self.length_sliders.append(length)
+        self.build_link_area(self.controls_frame)
 
         self.motion_widgets = []    # checkboxes that change the sweep, locked while it plays
         self.tooltips = []          # hover info boxes (kept so they aren't garbage-collected)
-        if len(self.arm.links) == 2:
-            self.elbow_var = tk.BooleanVar(value=False)
-            elbow_box = tk.Checkbutton(
-                self.controls_frame,
-                text="Flip elbow",
-                variable=self.elbow_var,
-                command=self.on_elbow_toggle
-            )
-            elbow_box.grid(row=len(self.arm.links), column=0, columnspan=1, sticky="w", padx=5)
-            self.tooltips.append(Tooltip(elbow_box, ELBOW_HELP))
-            self.ghost_var = tk.BooleanVar(value=False)
-            ghost_box = tk.Checkbutton(
-                self.controls_frame,
-                text="Show ghost",
-                variable=self.ghost_var,
-                command=self.on_ghost_toggle
-            )
-            ghost_box.grid(row=len(self.arm.links), column=1, columnspan=1, sticky="w", padx=5)
-            self.tooltips.append(Tooltip(ghost_box, GHOST_HELP))
-            self.motion_widgets += [elbow_box, ghost_box]
+        self.two_link_tips = []     # (tooltip, normal text, text with 3+ links) for tools that need exactly 2 links
+        self.elbow_var = tk.BooleanVar(value=False)
+        elbow_box = tk.Checkbutton(
+            self.controls_frame,
+            text="Flip elbow",
+            variable=self.elbow_var,
+            command=self.on_elbow_toggle
+        )
+        elbow_box.grid(row=1, column=0, columnspan=1, sticky="w", padx=5)
+        self.add_two_link_tip(elbow_box, ELBOW_HELP, MANY_ELBOWS)
+        self.ghost_var = tk.BooleanVar(value=False)
+        ghost_box = tk.Checkbutton(
+            self.controls_frame,
+            text="Show ghost",
+            variable=self.ghost_var,
+            command=self.on_ghost_toggle
+        )
+        ghost_box.grid(row=1, column=1, columnspan=1, sticky="w", padx=5)
+        self.add_two_link_tip(ghost_box, GHOST_HELP, MANY_ELBOWS)
+        self.motion_widgets += [elbow_box, ghost_box]
 
         # clear start and end points button
         clear_button = tk.Button(self.controls_frame, text="Clear points", command=self.on_clear)
-        clear_button.grid(row=len(self.arm.links), column=2, padx=5, pady=5)
+        clear_button.grid(row=1, column=2, padx=5, pady=5)
 
         # play animation from start and end points button
         play_button = tk.Button(self.controls_frame, text="Play", command=self.on_play)
-        play_button.grid(row=len(self.arm.links), column=3, padx=5, pady=5)
+        play_button.grid(row=1, column=3, padx=5, pady=5)
 
         # cartesian mode button
         self.cartesian_var = tk.BooleanVar(value=False)
         cart_button = tk.Checkbutton(self.controls_frame, text="Cartesian Mode", variable=self.cartesian_var, command=self.on_cartesian_toggle)
-        cart_button.grid(row=len(self.arm.links), column=4, padx=5, pady=5)
+        cart_button.grid(row=1, column=4, padx=5, pady=5)
         self.motion_widgets.append(cart_button)
         self.tooltips.append(Tooltip(cart_button, CARTESIAN_HELP))
 
         # export gif button
         export_button = tk.Button(self.controls_frame, text="Export", command=self.on_export)
-        export_button.grid(row=len(self.arm.links), column=5, padx=5, pady=5)
+        export_button.grid(row=1, column=5, padx=5, pady=5)
 
         # mode: Manual (move the arm, set points) or Animate (play and export), on its own row under the buttons
         self.mode_var = tk.StringVar(value="manual")
         mode_frame = tk.Frame(self.controls_frame)
-        mode_frame.grid(row=len(self.arm.links) + 1, column=0, columnspan=6, sticky="w", padx=5)
+        mode_frame.grid(row=2, column=0, columnspan=6, sticky="w", padx=5)
         tk.Label(mode_frame, text="Mode:").pack(side=tk.LEFT)
         for text, value in (("Manual", "manual"), ("Animate", "animate")):
             radio = tk.Radiobutton(mode_frame, text=text, variable=self.mode_var, value=value,
@@ -300,21 +298,28 @@ class ArmApp:
         # singularity warnings on/off: the amber bands, orange path stretches, Play warning and alarm-stop.
         # The meter stays either way, as a plain readout. Locked while a sweep plays, like the other motion settings
         self.sing_var = tk.BooleanVar(value=False)
-        if len(self.arm.links) == 2:
-            sing_box = tk.Checkbutton(mode_frame, text="Singularity warnings", variable=self.sing_var,
-                                      command=self.on_sing_toggle)
-            sing_box.pack(side=tk.LEFT, padx=(30, 0))
-            self.motion_widgets.append(sing_box)
-            self.tooltips.append(Tooltip(sing_box, SINGULARITY_HELP))   # hover to learn what a singularity is
+        sing_box = tk.Checkbutton(mode_frame, text="Singularity warnings", variable=self.sing_var,
+                                  command=self.on_sing_toggle)
+        sing_box.pack(side=tk.LEFT, padx=(30, 0))
+        self.motion_widgets.append(sing_box)
+        self.add_two_link_tip(sing_box, SINGULARITY_HELP, MANY_SINGULARITIES)   # hover to learn what a singularity is
 
         # smart solver on/off: slow straight-line sweeps down near singularities instead of alarm-stopping
         self.smart_var = tk.BooleanVar(value=False)
-        if len(self.arm.links) == 2:
-            smart_box = tk.Checkbutton(mode_frame, text="Smart solver", variable=self.smart_var,
-                                       command=self.on_smart_toggle)
-            smart_box.pack(side=tk.LEFT, padx=(15, 0))
-            self.motion_widgets.append(smart_box)
-            self.tooltips.append(Tooltip(smart_box, SMART_HELP))
+        smart_box = tk.Checkbutton(mode_frame, text="Smart solver", variable=self.smart_var,
+                                   command=self.on_smart_toggle)
+        smart_box.pack(side=tk.LEFT, padx=(15, 0))
+        self.motion_widgets.append(smart_box)
+        self.tooltips.append(Tooltip(smart_box, SMART_HELP))
+
+        # add or remove links, at the right end of the mode row
+        self.add_link_btn = tk.Button(mode_frame, text="+", width=2, command=self.add_link)
+        self.links_label = tk.Label(mode_frame, text="", width=8)
+        self.remove_link_btn = tk.Button(mode_frame, text="-", width=2, command=self.remove_link)
+        self.remove_link_btn.pack(side=tk.LEFT, padx=(30, 0))
+        self.links_label.pack(side=tk.LEFT)
+        self.add_link_btn.pack(side=tk.LEFT)
+        self.tooltips += [Tooltip(w, LINKS_HELP) for w in (self.remove_link_btn, self.links_label, self.add_link_btn)]
 
         # status text, on its own row under the mode (export progress and save location)
         self.status_var = tk.StringVar(value="Manual mode: click the plot, or jog and Add point, to build a path. Then switch to Animate to play it")
@@ -322,30 +327,28 @@ class ArmApp:
         # A label that shrinks to fit short text leaves the old longer text unerased while the export
         # loop blocks Tk, and one that grows to fit long text would push the fixed-size window wider
         status_label = tk.Label(self.controls_frame, textvariable=self.status_var, anchor="w", width=1)
-        status_label.grid(row=len(self.arm.links) + 2, column=0, columnspan=6, sticky="ew", padx=5)
+        status_label.grid(row=3, column=0, columnspan=6, sticky="ew", padx=5)
 
         # manual move frame
         self.jog_frame = tk.Frame(master=self.controls_frame)
-        self.jog_frame.grid(row=0, rowspan=len(self.arm.links), column=3, columnspan=3, padx=20)
+        self.jog_frame.grid(row=0, column=3, columnspan=3, padx=20)
         # hand position read out
         self.hand_readout = tk.StringVar(value="")
         hand_label = tk.Label(self.jog_frame, textvariable=self.hand_readout, anchor="w")
         hand_label.grid(row=3, column=0, columnspan=3, padx=5)      # no sticky: centred under the pad
         # singularity meter: a bar that shrinks and changes color as the elbow nears straight or fully folded
-        if len(self.arm.links) == 2:
-            meter_frame = tk.Frame(self.jog_frame)
-            meter_frame.grid(row=4, column=0, columnspan=4, pady=(2, 4))
-            meter_label = tk.Label(meter_frame, text="Singularity")
-            meter_label.pack(side=tk.LEFT)
-            self.meter = tk.Canvas(meter_frame, width=90, height=10, highlightthickness=1,
-                                   highlightbackground="gray60", bg="white")
-            self.meter.pack(side=tk.LEFT, padx=4)
-            self.tooltips += [Tooltip(meter_label, METER_HELP), Tooltip(self.meter, METER_HELP)]
-            self.meter_bar = self.meter.create_rectangle(0, 0, 0, 10, width=0)
-            self.meter_text = tk.StringVar(value="")
-            tk.Label(meter_frame, textvariable=self.meter_text, width=4, anchor="w").pack(side=tk.LEFT)
-        else:
-            self.meter = None
+        meter_frame = tk.Frame(self.jog_frame)
+        meter_frame.grid(row=4, column=0, columnspan=4, pady=(2, 4))
+        self.meter_label = tk.Label(meter_frame, text="Singularity")
+        self.meter_label.pack(side=tk.LEFT)
+        self.meter = tk.Canvas(meter_frame, width=90, height=10, highlightthickness=1,
+                               highlightbackground="gray60", bg="white")
+        self.meter.pack(side=tk.LEFT, padx=4)
+        self.add_two_link_tip(self.meter_label, METER_HELP, MANY_SINGULARITIES)
+        self.add_two_link_tip(self.meter, METER_HELP, MANY_SINGULARITIES)
+        self.meter_bar = self.meter.create_rectangle(0, 0, 0, 10, width=0)
+        self.meter_text = tk.StringVar(value="")
+        tk.Label(meter_frame, textvariable=self.meter_text, width=4, anchor="w").pack(side=tk.LEFT)
         # jog buttons
         jog_x_r = tk.Button(self.jog_frame, text="+X", command=lambda: self.jog(1, 0))
         jog_x_r.grid(row=1, column=2)
@@ -365,21 +368,17 @@ class ArmApp:
         update_point_btn = tk.Button(self.jog_frame, text="Update point", command=self.update_point)
         update_point_btn.grid(row=5, column=2, columnspan=2, sticky="w", padx=5)
 
-        # which widgets each mode turns on (the other mode greys them out)
-        self.manual_widgets = (self.angle_sliders + self.length_sliders
-                               + [clear_button, jog_x_r, jog_x_l, jog_y_up, jog_y_down,
-                                  self.jog_step, add_point_btn, update_point_btn]
+        # tools that only make sense with exactly 2 links
+        self.two_link_widgets = [elbow_box, ghost_box, sing_box]
+        self.remembered_ticks = None        # Show ghost and Singularity warnings as they were before the 3rd link
+
+        # which widgets each mode turns on (the other mode greys them out). Manual also has the link sliders
+        self.manual_widgets = ([clear_button, jog_x_r, jog_x_l, jog_y_up, jog_y_down,
+                                self.jog_step, add_point_btn, update_point_btn]
                                + self.panel_widgets)
         self.animate_widgets = [play_button, export_button]
 
-        # colours a slider goes back to when it's unlocked (locked ones are drawn grey)
-        self.slider_fg = self.angle_sliders[0].cget("fg")
-        self.slider_trough = self.angle_sliders[0].cget("troughcolor")
-
         # a greyed-out widget ignores clicks silently, so listen for the click itself and explain why
-        for slider in self.angle_sliders + self.length_sliders:
-            slider.bind("<Button-1>", lambda e: self.on_locked_click(
-                e, "Animate mode: sliders are locked. Switch to Manual to move the arm"), add="+")
         for widget in (jog_x_r, jog_x_l, jog_y_up, jog_y_down, self.jog_step):
             widget.bind("<Button-1>", lambda e: self.on_locked_click(
                 e, "Animate mode: jog is locked. Switch to Manual to move the arm"), add="+")
@@ -390,10 +389,205 @@ class ArmApp:
             widget.bind("<Button-1>", lambda e: self.on_locked_click(
                 e, "Manual mode: switch to Animate to Play or Export"), add="+")
         for widget in self.motion_widgets:
-            widget.bind("<Button-1>", lambda e: self.on_locked_click(
-                e, "Sweep playing: wait for it to finish before changing these settings"), add="+")
+            widget.bind("<Button-1>", lambda e: self.on_locked_click(e, self.why_locked(e.widget)), add="+")
+        for widget in (self.remove_link_btn, self.add_link_btn):
+            widget.bind("<Button-1>", lambda e: self.on_locked_click(e, self.why_locked(e.widget)), add="+")
 
+        self.update_link_tools()
         self.apply_mode()
+
+    def build_link_area(self, parent):
+        """
+        Scrollable area for the link sliders. Its height is fixed, so the window keeps its size however many links
+        """
+        area = tk.Frame(parent)
+        area.grid(row=0, column=0, columnspan=3, sticky="nsew")
+        self.link_canvas = tk.Canvas(area, highlightthickness=0)
+        scrollbar = tk.Scrollbar(area, orient=tk.VERTICAL, command=self.link_canvas.yview)
+        self.link_canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.link_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        # Tk can't scroll a Frame directly, so the rows live in a Frame shown inside a Canvas, which can
+        self.link_rows = tk.Frame(self.link_canvas)
+        rows_id = self.link_canvas.create_window(0, 0, window=self.link_rows, anchor="nw")
+        self.link_canvas.bind("<Configure>", lambda e: self.link_canvas.itemconfigure(rows_id, width=e.width))
+        for column in range(3):
+            self.link_rows.columnconfigure(column, weight=1)
+
+        self.angle_sliders = []
+        self.length_sliders = []
+        self.slider_degrees = []    # last known value of each angle slider, to tell a user's drag from our own set()
+        self.build_link_rows()
+        # colours a slider goes back to when it's unlocked (locked ones are drawn grey)
+        self.slider_fg = self.angle_sliders[0].cget("fg")
+        self.slider_trough = self.angle_sliders[0].cget("troughcolor")
+
+        self.link_rows.update_idletasks()       # measure the rows, then make room for at least two
+        row_height = self.link_rows.winfo_reqheight() / len(self.arm.links)
+        self.link_canvas.configure(width=self.link_rows.winfo_reqwidth(), height=round(2 * row_height))
+
+    def build_link_rows(self):
+        """
+        One row of angle and length sliders per link. Called again when a link is added or removed
+        """
+        for widget in self.link_rows.winfo_children():
+            widget.destroy()
+        self.angle_sliders = []
+        self.length_sliders = []
+        for i, link in enumerate(self.arm.links):
+            # column 0: name
+            tk.Label(self.link_rows, text=f"Link {i+1}").grid(row=i, column=0, padx=5)
+
+            # column 1: angle (degrees externally, radians internally)
+            angle = tk.Scale(
+                self.link_rows,
+                from_=-180.0,
+                to=180.0,
+                resolution=0.1,
+                orient=tk.HORIZONTAL,
+                label="angle (deg)",
+                command=self.update_plot
+            )
+            angle.grid(row=i, column=1, padx=5)
+            self.angle_sliders.append(angle)
+
+            # column 2: length
+            length = tk.Scale(
+                self.link_rows,
+                from_=0.1,
+                to=3.0,
+                resolution=0.1,
+                orient=tk.HORIZONTAL,
+                label="length",
+                command=self.on_length_change
+            )
+            length.set(link.length)
+            length.grid(row=i, column=2, padx=5)
+            self.length_sliders.append(length)
+
+            for slider in (angle, length):
+                slider.bind("<Button-1>", lambda e: self.on_locked_click(
+                    e, "Animate mode: sliders are locked. Switch to Manual to move the arm"), add="+")
+        self.slider_degrees = [0.0] * len(self.arm.links)
+        self.sync_sliders_from_arm()            # sets the angle sliders and slider_degrees
+
+        for widget in [self.link_canvas, self.link_rows] + self.link_rows.winfo_children():
+            widget.bind("<MouseWheel>", self.on_link_scroll)
+        self.link_rows.update_idletasks()
+        self.link_canvas.configure(scrollregion=(0, 0, 0, self.link_rows.winfo_reqheight()))
+
+    def on_link_scroll(self, event):
+        """
+        Mouse wheel over the link sliders: scroll them, if there are more than fit
+        """
+        if len(self.arm.links) > 2:
+            self.link_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        return "break"
+
+    def add_two_link_tip(self, widget, text, many_links_text):
+        """
+        Tooltip for a tool that needs exactly 2 links: it explains itself, or why it's greyed out with 3+
+        """
+        self.two_link_tips.append((Tooltip(widget, text), text, many_links_text))
+
+    def why_locked(self, widget):
+        """
+        Status line text for a greyed-out motion setting or link button
+        """
+        if self.playing:
+            return "Sweep playing: wait for it to finish before changing these settings"
+        if widget is self.add_link_btn:
+            return f"{self.max_links} links is the most this arm can have"
+        if widget is self.remove_link_btn:
+            return f"The arm needs at least {self.min_links} links"
+        return "Greyed out with 3+ links: this tool needs exactly one elbow. Hover over it to see why"
+
+    def update_locks(self):
+        """
+        Lock the motion settings and link buttons while a sweep plays, and the 2-link tools when there are more links
+        """
+        count = len(self.arm.links)
+        for widget in self.motion_widgets:
+            self.set_enabled(widget, not self.playing and (count == 2 or widget not in self.two_link_widgets))
+        self.set_enabled(self.add_link_btn, not self.playing and count < self.max_links)
+        self.set_enabled(self.remove_link_btn, not self.playing and count > self.min_links)
+
+    def update_link_tools(self):
+        """
+        Fit the 2-link tools to the number of links: with 3+ they are unticked, greyed out and their hover text
+        says why. Back at 2 links they return as they were
+        """
+        two_links = len(self.arm.links) == 2
+        if not two_links and self.remembered_ticks is None:
+            self.remembered_ticks = (self.ghost_var.get(), self.sing_var.get())
+            self.ghost_var.set(False)
+            self.sing_var.set(False)
+            self.elbow_var.set(False)
+        elif two_links and self.remembered_ticks is not None:
+            ghost, warnings = self.remembered_ticks
+            self.remembered_ticks = None
+            self.ghost_var.set(ghost)
+            self.sing_var.set(warnings)
+        self.view.caution_margin = self.caution_margin if self.sing_var.get() else None
+        for tip, text, many_links_text in self.two_link_tips:
+            tip.text = text if two_links else many_links_text
+        self.meter_label.config(fg=self.speed_fg if two_links else "gray60")
+        self.links_label.config(text=f"{len(self.arm.links)} links")
+        self.update_locks()
+
+    def add_link(self):
+        """
+        + button: put a new link on the end of the arm, in line with the last one
+        """
+        if self.playing or len(self.arm.links) >= self.max_links:
+            return
+        # start each point's pose from how the arm reaches it now, with the new joint straight
+        poses = []
+        for k in range(len(self.points)):
+            pose = self.pose_for(k)
+            poses.append(np.append(self.poses[k] if pose is None else pose, 0.0))
+        self.poses = poses
+        self.arm.links.append(Link(1.0, 0.0))
+        self.links_changed()
+        self.link_canvas.yview_moveto(1)        # show the new link's sliders
+        if len(self.arm.links) == 3:
+            self.show_status("3 links: Flip elbow, Show ghost and the singularity tools need exactly 2. Hover to see why")
+        else:
+            self.show_status(f"Link {len(self.arm.links)} added")
+
+    def remove_link(self):
+        """
+        - button: take the last link off the arm
+        """
+        if self.playing or len(self.arm.links) <= self.min_links:
+            return
+        self.arm.links.pop()
+        self.poses = [pose[:-1] for pose in self.poses]
+        if len(self.arm.links) == 2:
+            # carry on with the side the elbow is bent to now, whatever Flip elbow was before
+            side = -1 if np.sin(self.arm.get_angles()[1]) < 0 else +1
+            self.solver.elbow_choice = side
+            self.ghost_solver.elbow_choice = -side
+            self.elbow_var.set(side == -1)
+        self.links_changed()
+        self.show_status(f"Link {len(self.arm.links) + 1} removed"
+                         + (": all tools are available again" if len(self.arm.links) == 2 else ""))
+
+    def links_changed(self):
+        """
+        After adding or removing a link: rebuild the per-link rows and redraw everything for the new arm
+        """
+        self.last_target = None         # the hand has moved off the last clicked point
+        self.last_arcs = {}             # arcs of the old arm
+        self.build_link_rows()
+        self.build_speed_rows()
+        self.reset_speeds()
+        self.update_link_tools()
+        self.view.set_target(None)
+        self.view.setup_axes()
+        self.points_changed()
+        self.redraw_from_arm()
+        self.apply_mode()               # the new sliders start unlocked, whatever the mode
 
     def on_locked_click(self, event, message):
         """
@@ -421,7 +615,7 @@ class ArmApp:
         Grey out the widgets that don't belong to the current mode
         """
         manual = self.mode_var.get() == "manual"
-        for widget in self.manual_widgets:
+        for widget in self.angle_sliders + self.length_sliders + self.manual_widgets:
             self.set_enabled(widget, manual)
         for widget in self.animate_widgets:
             self.set_enabled(widget, not manual)
@@ -476,6 +670,7 @@ class ArmApp:
         """
         self.last_target = None
         self.points = []
+        self.poses = []
         self.selected = None
         self.last_arcs = {}
         self.view.clear_points()
@@ -487,6 +682,7 @@ class ArmApp:
         Add a point to the end of the path and select it
         """
         self.points.append((float(point[0]), float(point[1])))
+        self.poses.append(np.array(self.arm.get_angles()))
         self.selected = len(self.points) - 1
         self.points_changed()
         self.show_status(f"P{self.selected + 1} added at ({point[0]:.2f}, {point[1]:.2f})")
@@ -508,6 +704,7 @@ class ArmApp:
             return
         hand = self.arm.end_effector()
         self.points[self.selected] = (float(hand[0]), float(hand[1]))
+        self.poses[self.selected] = np.array(self.arm.get_angles())
         self.last_target = self.points[self.selected]
         self.points_changed()
         self.show_status(f"P{self.selected + 1} moved to ({hand[0]:.2f}, {hand[1]:.2f})")
@@ -521,6 +718,7 @@ class ArmApp:
             return
         removed = self.selected + 1
         self.points.pop(self.selected)
+        self.poses.pop(self.selected)
         if not self.points:
             self.selected = None
         else:
@@ -538,7 +736,8 @@ class ArmApp:
         other = self.selected + step
         if not 0 <= other < len(self.points):
             return      # already at the top or bottom
-        self.points[self.selected], self.points[other] = self.points[other], self.points[self.selected]
+        for items in (self.points, self.poses):
+            items[self.selected], items[other] = items[other], items[self.selected]
         self.selected = other
         self.points_changed()
 
@@ -552,7 +751,7 @@ class ArmApp:
         self.selected = picked[0]
         point = self.points[self.selected]
         self.last_target = point
-        if self.solve_and_apply(point):
+        if self.solve_and_apply(point, start=self.poses[self.selected]):
             self.show_status(f"P{self.selected + 1} selected: Update point moves it to the hand, Delete removes it")
         self.view.set_points(self.points, self.selected)
         self.canvas.draw_idle()
@@ -725,11 +924,13 @@ class ArmApp:
         eased = self.eased_times()
         segments = []                       # per segment: (arm poses, ghost poses)
         if self.play_cartesian:
+            start = self.pose_for(0)
             for a, b in zip(self.points, self.points[1:]):
                 if self.play_smart:
-                    poses = self.slowed_line(a, b)
+                    poses = self.slowed_line(a, b, start)
                 else:
-                    poses = [np.array(self.solver.solve(self.arm, p)) for p in self.line_points(a, b)]
+                    poses = self.follow(self.line_points(a, b), start)
+                start = poses[-1]           # the next line carries on from here
                 segments.append((poses, [None] * len(poses)))
         else:
             arm_plan = self.plan_path(self.solver)
@@ -758,7 +959,25 @@ class ArmApp:
                 previous = angles
         return frames
 
-    def slowed_line(self, a, b):
+    def pose_for(self, k, solver=None):
+        """
+        Joint angles that put the hand on taught point k, or None if it's out of reach.
+        With 3+ links there are infinitely many, so this gives the one closest to the pose the point was taught with
+        """
+        return (solver or self.solver).solve(self.arm, self.points[k], self.poses[k])
+
+    def follow(self, points, start):
+        """
+        Joint angles for the hand to go through a list of points, beginning from the pose start.
+        Each solve starts from the pose before it, so with 3+ links the arm flows along instead of hopping between poses
+        """
+        poses = []
+        for point in points:
+            start = np.array(self.solver.solve(self.arm, point, start))
+            poses.append(start)
+        return poses
+
+    def slowed_line(self, a, b, start):
         """
         Smart solver: joint angles for each frame of the straight line a -> b, slowed so no joint passes speed_limit.
         1. Cut the normal eased motion into small steps (20 per frame) and solve IK at each.
@@ -769,7 +988,7 @@ class ArmApp:
         """
         steps_per_frame = 20
         points = self.line_points(a, b, (self.n_frames - 1) * steps_per_frame + 1)
-        angles = np.array([self.solver.solve(self.arm, p) for p in points])
+        angles = np.array(self.follow(points, start))
         angles = np.unwrap(angles, axis=0)                          # no jumps of a full turn between steps
         frame_time = self.frame_ms / 1000
         turned = np.abs(np.diff(angles, axis=0)).max(axis=1)        # per step, the joint that turns the most
@@ -790,8 +1009,7 @@ class ArmApp:
         self.view.set_alarm(None)
         self.reset_speeds()
         self.playing = True
-        for widget in self.motion_widgets:      # toggling these mid-sweep makes the arm jump
-            self.set_enabled(widget, False)
+        self.update_locks()                     # changing the motion settings or links mid-sweep makes the arm jump
         # set up library FuncAnimation API
         self.total_frames = len(self.frames)
         self.anim = FuncAnimation(
@@ -809,7 +1027,7 @@ class ArmApp:
         Index of the first taught point the arm can't reach (e.g. after a length change), or None
         """
         for k, point in enumerate(self.points):
-            if self.solver.solve(self.arm, point) is None:
+            if not self.solver.can_reach(self.arm, point):
                 return k
         return None
 
@@ -819,12 +1037,12 @@ class ArmApp:
         """
         return (angles + np.pi) % (2 * np.pi) - np.pi
 
-    def plan_joint_sweep(self, solver, a, b):
+    def plan_joint_sweep(self, k):
         """
-        Solve IK at points a and b and return (start angles, how far each joint turns), or None if either is unreachable
+        Solve IK at points k and k + 1 and return (start angles, how far each joint turns), or None if either is unreachable
         """
-        start_angles = solver.solve(self.arm, a)
-        end_angles = solver.solve(self.arm, b)
+        start_angles = self.pose_for(k)
+        end_angles = self.pose_for(k + 1)
         if start_angles is None or end_angles is None:
             return None
         start_array = np.array(start_angles)
@@ -839,7 +1057,7 @@ class ArmApp:
         (near 180 degrees the two could otherwise pick opposite directions and the ghost would sweep the far side).
         Assumes every point is reachable (checked first)
         """
-        angles = [np.array(solver.solve(self.arm, p)) for p in self.points]
+        angles = [np.array(self.pose_for(k, solver)) for k in range(len(self.points))]
         plan = []
         current = angles[0]
         for k in range(len(angles) - 1):
@@ -891,7 +1109,7 @@ class ArmApp:
         if length_sq > 0:
             t = np.clip(-(start_point @ line) / length_sq, 0, 1)    # clip: the closest point must be on the segment
         closest = start_point + t * line
-        return all(self.solver.solve(self.arm, point) is not None for point in (a, b, closest))
+        return all(self.solver.can_reach(self.arm, point) for point in (a, b, closest))
 
     def path_segments(self):
         """
@@ -911,7 +1129,7 @@ class ArmApp:
                 continue
 
             # joint moves pass through singular poses without trouble: the joints just turn at their steady rate
-            plan = self.plan_joint_sweep(self.solver, a, b)
+            plan = self.plan_joint_sweep(k)
             if plan is not None:                                    # arc worked: draw it and remember it
                 arc = self.sweep_points(*plan)
                 self.last_arcs[(a, b)] = arc
@@ -981,8 +1199,7 @@ class ArmApp:
             self.playing = False                        # end playing
             self.show_speeds(np.zeros(len(self.arm.links)))     # standing still again; the peaks stay
             self.sync_sliders_from_arm()
-            for widget in self.motion_widgets:          # sweep over: unlock elbow, ghost, Cartesian
-                self.set_enabled(widget, True)
+            self.update_locks()                         # sweep over: unlock elbow, ghost, Cartesian, links
 
     def reset_speeds(self):
         """
@@ -1013,8 +1230,7 @@ class ArmApp:
         self.last_target = (float(point[0]), float(point[1]))
         self.playing = False
         self.sync_sliders_from_arm()
-        for widget in self.motion_widgets:
-            self.set_enabled(widget, True)
+        self.update_locks()
         self.redraw_from_arm()
         self.show_status(f"SINGULARITY ALARM between P{k + 1} and P{k + 2}: elbow {margin:.0f}° from straight/folded. "
                          "Use Smart solver or joint moves")
@@ -1073,11 +1289,12 @@ class ArmApp:
         self.canvas.draw_idle()
         self.show_status(f"Saved {path.name} to Pictures\\ArmSim")   # short enough to fit the status line
 
-    def solve_and_apply(self, target):
+    def solve_and_apply(self, target, start=None):
         """
-        Solve target and update angle sliders, report whether or not it was successful
+        Solve target and update angle sliders, report whether or not it was successful.
+        start: with 3+ links, the pose to stay close to (the arm's current one if None)
         """
-        angles = self.solver.solve(self.arm, target)
+        angles = self.solver.solve(self.arm, target, start)
         
         if angles is None:
             self.show_status(f"Target unreachable at ({target[0]:.3f},{target[1]:.3f})")
@@ -1114,11 +1331,13 @@ class ArmApp:
     def update_meter(self):
         """
         Singularity meter: bar length = elbow's margin from singular (full bar at 90 degrees),
-        green when clear, amber inside the caution zone, red when very close
+        green when clear, amber inside the caution zone, red when very close. Empty with 3+ links
         """
-        if self.meter is None:
-            return
         margin = self.arm.singularity_margin()
+        if margin is None:
+            self.meter.coords(self.meter_bar, 0, 0, 0, 0)
+            self.meter_text.set("n/a")
+            return
         if margin < self.danger_margin:
             color = "#d62728"
         elif margin < self.caution_margin:
