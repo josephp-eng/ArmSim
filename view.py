@@ -1,8 +1,9 @@
 import numpy as np
 from matplotlib.figure import Figure
-from matplotlib.patches import Circle, Wedge
+from matplotlib.patches import Circle, FancyArrowPatch, Wedge
 
 CAUTION_COLOR = '#ff9f1c'      # amber: near a singularity
+VELOCITY_COLOR = '#9467bd'     # purple: which way the hand is moving
 
 class ArmView:
     """
@@ -39,6 +40,10 @@ class ArmView:
         self.inner_band = self.ax.add_patch(Wedge(self.arm.base, 0, 0, 360, width=0, color=CAUTION_COLOR, alpha=0.25, linewidth=0, zorder=0))
         # where a straight-line move stopped with a singularity alarm
         self.alarm_marker = self.ax.plot([], [], '^', markersize=13, markerfacecolor=CAUTION_COLOR, markeredgecolor='k', markeredgewidth=1.5, zorder=7)[0]
+        # arrow at the hand during a sweep, pointing the way it's moving
+        self.velocity_arrow = self.ax.add_patch(FancyArrowPatch((0, 0), (0, 0), arrowstyle='-|>', mutation_scale=14,
+                                                                color=VELOCITY_COLOR, linewidth=2.5, shrinkA=0, shrinkB=0,
+                                                                zorder=8, visible=False))
         # faint dotted line: the route the ghost's hand takes in a joint sweep (differs from the arm's when lengths differ)
         self.ghost_path_line = self.ax.plot([], [], ':', color='C0', alpha=0.5, zorder=1)[0]
         self.setup_axes()
@@ -140,6 +145,20 @@ class ArmView:
             self.alarm_marker.set_data([], [])
         else:
             self.alarm_marker.set_data([point[0]], [point[1]])
+
+    def set_velocity(self, velocity, top_speed):
+        """
+        Draw an arrow from the hand along its velocity (vx, vy), or hide it if the hand is (almost) still.
+        Its length is the speed as a share of top_speed, the sweep's fastest: at top speed it is 30% of the reach
+        """
+        speed = np.hypot(*velocity)
+        if top_speed <= 0 or speed < 0.05 * top_speed:
+            self.velocity_arrow.set_visible(False)
+            return
+        hand = self.arm.end_effector()
+        tip = hand + np.asarray(velocity) / top_speed * 0.3 * self.arm.reach()
+        self.velocity_arrow.set_positions(tuple(hand), tuple(tip))
+        self.velocity_arrow.set_visible(True)
 
     def update_caution_bands(self):
         """

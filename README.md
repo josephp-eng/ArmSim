@@ -20,6 +20,7 @@ A planar robot arm simulator with 2 to 6 links. Move the arm by hand, click a ta
 - **Singularity warnings:** a live meter shows how close the elbow is to straight or fully folded, and the zones near them are shaded amber on the plot. A straight-line segment that passes through a zone is drawn orange. If you play it anyway, the arm stops there with a singularity alarm, like an industrial robot. Joint moves pass through without trouble. The zones and alarm are off by default: check **Singularity warnings** to turn them on. 2 links only.
 - **Smart solver:** check it and straight-line sweeps slow down near singularities instead of stopping, so no joint turns faster than 200°/s. Off by default.
 - **Joint speed readout:** each joint's speed during a sweep and its peak, in degrees per second. Over 200°/s shows in red.
+- **Hand speed readout:** the hand's speed during a sweep and its peak, in meters per second (a length of 1.0 counts as 1 m). A purple arrow at the hand points the way it's moving and grows with its speed.
 - **Hover help:** rest the mouse on a setting for a short explanation of it.
 - **GIF export:** writes the path out and back (P1 → … → last → … → P1) as a loop to `Pictures/ArmSim/`.
 
@@ -198,6 +199,18 @@ A joint's speed is how far it turned since the last frame, divided by how long a
 
 These are the sweep's planned speeds. If the computer draws frames more slowly than that, the arm on screen moves slower than the numbers say.
 
+### Hand speed
+
+The Jacobian $J$ turns joint speeds into the hand's velocity, for any number of links:
+
+```math
+\begin{bmatrix} v_x \\ v_y \end{bmatrix} = J\,\dot\theta \qquad J_i = \begin{bmatrix} -(y_{hand} - y_i) \\ x_{hand} - x_i \end{bmatrix}
+```
+
+$J_i$ is column $i$ and $(x_i, y_i)$ is where joint $i$ sits. Turning one joint swings the hand in a circle around it, so the hand moves at a right angle to the line from that joint to the hand, faster the farther away it is. $J$ adds up what every joint contributes.
+
+$J$ changes with the pose, so each frame uses the pose halfway between it and the frame before. The readout is the length of $(v_x, v_y)$. The arrow is scaled to the sweep's top speed, so compare two sweeps by their numbers, not their arrows.
+
 ### Smart solver
 
 Near a singularity, a small step of the hand needs a large turn of the joints. The path can't change, because the hand has to stay on the line, so the timing does:
@@ -298,7 +311,7 @@ Export runs the same frames forward and then backward, retracing the path to P1,
 
 ## Future plans
 
-- **Physics monitoring:** the Jacobian, forces and torques, and link masses.
+- **Physics monitoring:** link masses, and the torque each joint needs to hold the arm and a payload up against gravity.
 
 ## License
 

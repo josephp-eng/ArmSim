@@ -31,6 +31,12 @@ SPEED_HELP = (
     "How fast each joint is turning during a sweep, and the fastest it has turned so far in that sweep.\n"
     "Red is over 200°/s, the speed Smart solver keeps straight-line sweeps under."
 )
+HAND_SPEED_HELP = (
+    "How fast the hand is moving during a sweep, and the fastest it has moved so far in that sweep. "
+    "A length of 1.0 counts as 1 meter.\n\n"
+    "It comes from the Jacobian: hand velocity = J x joint speeds. The purple arrow on the plot points the way "
+    "the hand is moving. It is longest at the sweep's top speed."
+)
 ELBOW_HELP = (
     "A 2-link arm can reach most points two ways: with the elbow bent one way or the other, "
     "like mirror images. Check to switch which one the arm uses.\n\n"
@@ -117,6 +123,8 @@ class ArmApp:
         self.frame_ms = 25                              # milliseconds each frame is shown for
         self.speed_limit = 200                          # degrees/s: Smart solver keeps every joint under this
         self.peak_speeds = np.zeros(len(arm.links))     # fastest each joint has turned in the current sweep, degrees/s
+        self.peak_hand_speed = 0.0                      # fastest the hand has moved in the current sweep, m/s
+        self.top_hand_speed = 0.0                       # fastest it will move in the whole sweep: sizes the arrow
         # export settings
         self.total_frames = self.n_frames               # frames in the current sweep (doubled for export's return trip)
         # links that can be added or removed while running
@@ -210,6 +218,16 @@ class ArmApp:
         self.speed_labels = []      # (now, peak) labels per joint
         self.speed_fg = title.cget("fg")
         self.speed_tooltip = Tooltip(title, SPEED_HELP)
+        # the hand's row sits below the last joint, however many there are
+        hand_row = self.max_links + 2
+        hand_title = tk.Label(table, text="Hand (m/s)")
+        hand_title.grid(row=hand_row, column=0, sticky="w")
+        self.hand_speed_tooltip = Tooltip(hand_title, HAND_SPEED_HELP)
+        self.hand_speed_labels = []     # (now, peak)
+        for column in (1, 2):
+            label = tk.Label(table, text="0.00", width=6, anchor="e", font=("Consolas", 10))
+            label.grid(row=hand_row, column=column, sticky="e")
+            self.hand_speed_labels.append(label)
         self.build_speed_rows()
 
     def build_speed_rows(self):
@@ -900,6 +918,7 @@ class ArmApp:
                                      if self.cartesian_caution_runs(self.points[k], self.points[k + 1])]
 
         self.frames = self.build_frames()
+        self.top_hand_speed = max(np.hypot(*frame["hand_velocity"]) for frame in self.frames)
 
         self.last_target = self.points[-1]
         if self.caution_segments:
@@ -918,8 +937,8 @@ class ArmApp:
     def build_frames(self):
         """
         Work out every frame of the sweep ahead of time, as a list of dicts:
-        segment (index), angles, ghost (its angles, or None to mirror the arm), speeds (degrees/s per joint)
-        and moving (False on a segment's first and last frame, where the arm stands at a point)
+        segment (index), angles, ghost (its angles, or None to mirror the arm), speeds (degrees/s per joint),
+        hand_velocity (vx, vy in m/s) and moving (False on a segment's first and last frame, where the arm stands at a point)
         """
         eased = self.eased_times()
         segments = []                       # per segment: (arm poses, ghost poses)
@@ -950,10 +969,13 @@ class ArmApp:
         for k, (poses, ghosts) in enumerate(segments):
             for n, (angles, ghost) in enumerate(zip(poses, ghosts)):
                 # speed = how far each joint turned since the last frame / how long a frame lasts
-                turned = np.abs(self.wrap(angles - previous))
+                turned = self.wrap(angles - previous)
+                joint_speeds = turned / (self.frame_ms / 1000)      # rad/s, signed
                 frames.append({
                     "segment": k, "angles": angles, "ghost": ghost,
-                    "speeds": np.degrees(turned) / (self.frame_ms / 1000),
+                    "speeds": np.degrees(np.abs(joint_speeds)),
+                    # J changes with the pose, so use the one halfway between the two frames
+                    "hand_velocity": self.arm.hand_velocity(joint_speeds, previous + turned / 2),
                     "moving": 0 < n < len(poses) - 1,
                 })
                 previous = angles
@@ -1178,8 +1200,10 @@ class ArmApp:
         path_frames = len(self.frames)
         if i < path_frames:
             j = i                               # going out: P1 -> last point
+            direction = 1
         else:
             j = (2 * path_frames - 1) - i       # coming back: count the frame numbers back down
+            direction = -1                      # same speeds, but the hand moves the other way
 
         frame = self.frames[j]
         self.arm.set_angles(frame["angles"])
@@ -1192,7 +1216,7 @@ class ArmApp:
                 self.singularity_alarm(frame["segment"], margin)
                 return
 
-        self.show_speeds(frame["speeds"])
+        self.show_speeds(frame["speeds"], direction * frame["hand_velocity"])
         self.redraw_from_arm(frame["ghost"])
 
         if i == self.total_frames - 1:
@@ -1205,13 +1229,21 @@ class ArmApp:
         """
         New sweep: forget the last one's peak speeds
         """
+        self.peak_hand_speed = 0.0
         self.peak_speeds = np.zeros(len(self.arm.links))
         self.show_speeds(np.zeros(len(self.arm.links)))
 
-    def show_speeds(self, speeds):
+    def show_speeds(self, speeds, hand_velocity=(0.0, 0.0)):
         """
-        Show each joint's speed (degrees/s) and raise its peak if this beats it. Red = over the speed limit
+        Show each joint's speed (degrees/s) and raise its peak if this beats it. Red = over the speed limit.
+        Same for the hand's speed (m/s), and point its arrow along hand_velocity (hidden when standing still)
         """
+        hand_speed = np.hypot(*hand_velocity)
+        self.peak_hand_speed = max(self.peak_hand_speed, hand_speed)
+        for label, value in zip(self.hand_speed_labels, (hand_speed, self.peak_hand_speed)):
+            label.config(text=f"{value:.2f}")
+        self.view.set_velocity(hand_velocity, self.top_hand_speed)
+
         self.peak_speeds = np.maximum(self.peak_speeds, speeds)
         for labels, now, peak in zip(self.speed_labels, speeds, self.peak_speeds):
             for label, value in zip(labels, (now, peak)):

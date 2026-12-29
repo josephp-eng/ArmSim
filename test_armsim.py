@@ -45,6 +45,30 @@ class ArmTests(unittest.TestCase):
         self.assertAlmostEqual(mirrored[1], -np.radians(70))
 
 
+class JacobianTests(unittest.TestCase):
+    def test_known_pose(self):
+        # straight along x: joint 1 swings the hand up at 1.5 m/s per rad/s, joint 2 at 0.5
+        np.testing.assert_allclose(make_arm([1, 0.5], [0, 0]).jacobian(), [[0, 0], [1.5, 0.5]], atol=1e-12)
+
+    def test_matches_small_turns(self):
+        # J * joint speeds should equal how far the hand really moves in a tiny time, divided by that time
+        rng = np.random.default_rng(0)
+        dt = 1e-6
+        for count in (2, 3, 4, 5, 6):
+            for _ in range(20):
+                angles = rng.uniform(-np.pi, np.pi, count)
+                speeds = rng.uniform(-3, 3, count)
+                arm = make_arm(rng.uniform(0.1, 3, count), angles)
+                before = arm.positions_for(angles - speeds * dt / 2)[-1]
+                after = arm.positions_for(angles + speeds * dt / 2)[-1]
+                np.testing.assert_allclose(arm.hand_velocity(speeds), (after - before) / dt, atol=1e-6)
+
+    def test_given_angles_leave_the_arm_alone(self):
+        arm = make_arm([1, 1], [0.3, 0.4])
+        arm.jacobian([1.0, 2.0])
+        self.assertEqual(arm.get_angles(), [0.3, 0.4])
+
+
 class SolverTests(unittest.TestCase):
     def assert_lands(self, arm, target, solver):
         angles = solver.solve(arm, target)

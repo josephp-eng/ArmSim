@@ -129,6 +129,23 @@ class Arm:
         self.set_angles(saved_angles)
         return current_pos
 
+    def jacobian(self, angles=None):
+        """
+        The 2xN matrix that turns joint speeds into hand velocity: column i is how fast the hand moves in (x, y)
+        when joint i turns at 1 rad/s and the others hold still.
+        Turning a joint swings the hand in a circle around it, so the hand moves at a right angle to the line
+        from joint to hand: (rx, ry) becomes (-ry, rx). Uses the arm's current angles, or the given ones
+        """
+        positions = self.joint_positions() if angles is None else self.positions_for(angles)
+        to_hand = positions[-1] - positions[:-1]                # from each joint to the hand
+        return np.array([-to_hand[:, 1], to_hand[:, 0]])
+
+    def hand_velocity(self, joint_speeds, angles=None):
+        """
+        Hand velocity (vx, vy) = J * joint speeds. Joint speeds in rad/s, signed (counterclockwise is positive)
+        """
+        return self.jacobian(angles) @ np.asarray(joint_speeds, dtype=float)
+
     def mirrored_angles(self):
         """
         The other elbow solution for a 2-link arm's current pose: same hand position, elbow bent the opposite way.
