@@ -37,6 +37,31 @@ HAND_SPEED_HELP = (
     "It comes from the Jacobian: hand velocity = J x joint speeds. The purple arrow on the plot points the way "
     "the hand is moving. It is longest at the sweep's top speed."
 )
+JACOBIAN_HELP = (
+    "Shows the arm's Jacobian, live for its current pose.\n\n"
+    "J (above the plot) turns joint speeds into hand velocity. One column per joint: how fast the hand moves "
+    "in x (top) and y (bottom) when only that joint turns, in m/s for each rad/s.\n\n"
+    "The inverse (beside the plot) goes the other way. One row per joint: how fast it must turn, in rad/s, to move "
+    "the hand at 1 m/s in x (left) or y (right). Red is over 200°/s (3.49 rad/s). The numbers blow up near a "
+    "singularity, and at one there is no inverse.\n\n"
+    "With 3+ links many joint speeds give the same hand velocity. J⁺, the pseudoinverse, picks the smallest set."
+)
+PHYSICS_HELP = (
+    "Gives the links mass and shows the torque each joint needs to hold the arm still against gravity, "
+    "in place of the joint speeds.\n\n"
+    "Set each link's mass next to its sliders. A length of 1.0 counts as 1 meter."
+)
+GRAVITY_HELP = (
+    "Checked: gravity pulls down on the plot (9.81 m/s²).\n"
+    "Unchecked: no pull along the plot, like an arm lying flat on a table, so holding still takes no torque."
+)
+TORQUE_HELP = (
+    "The torque each joint's motor needs to hold the arm still in this pose. Positive is counterclockwise.\n\n"
+    "Peak is the largest since the last sweep started, or since a mass, the payload, gravity or a length changed.\n\n"
+    "It counts only weight. Speeding up and slowing down in a sweep would take extra torque, which isn't included."
+)
+MASS_HELP = "This link's mass, 0 to 20 kg. Its weight pulls at the link's middle."
+PAYLOAD_HELP = "Mass the hand is carrying, 0 to 20 kg. Its weight pulls at the hand."
 ELBOW_HELP = (
     "A 2-link arm can reach most points two ways: with the elbow bent one way or the other, "
     "like mirror images. Check to switch which one the arm uses.\n\n"
@@ -122,8 +147,12 @@ class ArmApp:
         self.n_frames = 60                              # number of frames to divide one segment (Smart solver can add more)
         self.frame_ms = 25                              # milliseconds each frame is shown for
         self.speed_limit = 200                          # degrees/s: Smart solver keeps every joint under this
+        self.view.inverse_limit = np.radians(self.speed_limit)      # inverse Jacobian entries over this are red
         self.peak_speeds = np.zeros(len(arm.links))     # fastest each joint has turned in the current sweep, degrees/s
         self.peak_hand_speed = 0.0                      # fastest the hand has moved in the current sweep, m/s
+        self.peak_torques = np.zeros(len(arm.links))    # each joint's largest holding torque so far, N*m, signed
+        self.gravity = 9.81                             # m/s^2, when Gravity is checked
+        self.max_mass = 20                              # kg: most a link or the payload can be
         self.top_hand_speed = 0.0                       # fastest it will move in the whole sweep: sizes the arrow
         # export settings
         self.total_frames = self.n_frames               # frames in the current sweep (doubled for export's return trip)
@@ -201,14 +230,25 @@ class ArmApp:
         self.delete_btn = tk.Button(buttons, text="Delete", width=6, command=self.delete_point)
         self.delete_btn.pack(side=tk.LEFT)
         self.panel_widgets = [self.point_list, self.up_btn, self.down_btn, self.delete_btn]
+
+        # Physics swaps the speed table for the torque table, and brings up Gravity and the mass boxes
+        options = tk.Frame(panel)
+        options.pack(fill=tk.X, pady=(8, 0))
+        self.physics_var = tk.BooleanVar(value=False)
+        physics_box = tk.Checkbutton(options, text="Physics", variable=self.physics_var, command=self.on_physics_toggle)
+        physics_box.pack(side=tk.LEFT)
+        self.gravity_var = tk.BooleanVar(value=True)
+        self.gravity_box = tk.Checkbutton(options, text="Gravity", variable=self.gravity_var, command=self.on_load_change)
+        self.panel_tips = [Tooltip(physics_box, PHYSICS_HELP), Tooltip(self.gravity_box, GRAVITY_HELP)]
         self.build_speed_readout(panel)
+        self.build_torque_readout(panel)
 
     def build_speed_readout(self, parent):
         """
         Table under the points list: one row per joint with its speed now and its peak in the current sweep
         """
         table = tk.Frame(parent)
-        table.pack(fill=tk.X, pady=(12, 0))
+        table.pack(fill=tk.X)
         title = tk.Label(table, text="Joint speed (°/s)", font=("TkDefaultFont", 10, "bold"))
         title.grid(row=0, column=0, columnspan=3, sticky="w")
         tk.Label(table, text="now").grid(row=1, column=1, sticky="e")
@@ -222,12 +262,16 @@ class ArmApp:
         hand_row = self.max_links + 2
         hand_title = tk.Label(table, text="Hand (m/s)")
         hand_title.grid(row=hand_row, column=0, sticky="w")
+        table.columnconfigure(0, minsize=hand_title.winfo_reqwidth())   # same width when the row is hidden
         self.hand_speed_tooltip = Tooltip(hand_title, HAND_SPEED_HELP)
         self.hand_speed_labels = []     # (now, peak)
         for column in (1, 2):
             label = tk.Label(table, text="0.00", width=6, anchor="e", font=("Consolas", 10))
             label.grid(row=hand_row, column=column, sticky="e")
             self.hand_speed_labels.append(label)
+        self.hand_row_widgets = [hand_title] + self.hand_speed_labels
+        for widget in self.hand_row_widgets:
+            widget.grid_remove()        # hidden until Hand velocity is checked; grid() brings it back in place
         self.build_speed_rows()
 
     def build_speed_rows(self):
@@ -238,16 +282,88 @@ class ArmApp:
             widget.destroy()
         self.speed_rows = []
         self.speed_labels = []
+        self.add_joint_rows(self.speed_table, self.speed_rows, self.speed_labels)
+
+    def build_torque_readout(self, parent):
+        """
+        The table that takes the speed table's place while Physics is checked: each joint's holding torque, and the payload
+        """
+        self.torque_table = tk.Frame(parent)        # not packed yet: on_physics_toggle does that
+        title = tk.Label(self.torque_table, text="Holding torque (N·m)", font=("TkDefaultFont", 10, "bold"))
+        title.grid(row=0, column=0, columnspan=3, sticky="w")
+        tk.Label(self.torque_table, text="now").grid(row=1, column=1, sticky="e")
+        tk.Label(self.torque_table, text="peak").grid(row=1, column=2, sticky="e")
+        # same width as the speed table, so swapping them doesn't resize the window
+        self.torque_table.columnconfigure(0, weight=1, minsize=self.speed_table.columnconfigure(0)["minsize"])
+        # the payload's row sits below the last joint, however many there are
+        payload_row = self.max_links + 2
+        payload_title = tk.Label(self.torque_table, text="Payload (kg)")
+        payload_title.grid(row=payload_row, column=0, columnspan=2, sticky="w")
+        payload_box = self.mass_box(self.torque_table, self.arm, "payload")
+        payload_box.grid(row=payload_row, column=2, sticky="e")
+        self.panel_tips += [Tooltip(title, TORQUE_HELP), Tooltip(payload_title, PAYLOAD_HELP),
+                            Tooltip(payload_box, PAYLOAD_HELP)]
+        self.torque_rows = []
+        self.torque_labels = []
+        self.build_torque_rows()
+
+    def build_torque_rows(self):
+        """
+        One row per joint in the torque table. Called again when a link is added or removed
+        """
+        for widget in self.torque_rows:
+            widget.destroy()
+        self.torque_rows = []
+        self.torque_labels = []
+        self.add_joint_rows(self.torque_table, self.torque_rows, self.torque_labels)
+        self.peak_torques = np.zeros(len(self.arm.links))
+
+    def add_joint_rows(self, table, widgets, labels):
+        """
+        Add a "Joint N" row with now and peak numbers per joint to a table.
+        Every widget goes in the widgets list, and each joint's (now, peak) labels in the labels list
+        """
         for i in range(len(self.arm.links)):
-            name = tk.Label(self.speed_table, text=f"Joint {i + 1}")
+            name = tk.Label(table, text=f"Joint {i + 1}")
             name.grid(row=i + 2, column=0, sticky="w")
             row = []
             for column in (1, 2):
-                label = tk.Label(self.speed_table, text="0", width=6, anchor="e", font=("Consolas", 10))
+                label = tk.Label(table, text="0", width=6, anchor="e", font=("Consolas", 10))
                 label.grid(row=i + 2, column=column, sticky="e")
                 row.append(label)
-            self.speed_labels.append(row)
-            self.speed_rows += [name] + row
+            labels.append(row)
+            widgets += [name] + row
+
+    def mass_box(self, parent, owner, name):
+        """
+        A box for a mass in kg: arrows step by 0.5, or type a number. It sets owner's attribute called name
+        (a link's mass, or the arm's payload) as soon as the number makes sense
+        """
+        box = tk.Spinbox(parent, from_=0, to=self.max_mass, increment=0.5, format="%.1f", width=5)
+
+        def show_value():
+            box.delete(0, tk.END)
+            box.insert(0, f"{getattr(owner, name):g}")
+
+        def read(_=None):
+            try:
+                value = float(box.get())
+            except ValueError:
+                return                      # half-typed or not a number: keep the last good mass
+            if 0 <= value <= self.max_mass and value != getattr(owner, name):
+                setattr(owner, name, value)
+                self.on_load_change()
+
+        def finish(_=None):
+            read()
+            show_value()                    # anything that wasn't accepted goes back to the mass in use
+
+        show_value()
+        box.config(command=read)
+        box.bind("<KeyRelease>", read)
+        box.bind("<Return>", finish)
+        box.bind("<FocusOut>", finish)
+        return box
 
     def build_controls(self, parent):
         """
@@ -305,7 +421,7 @@ class ArmApp:
         # mode: Manual (move the arm, set points) or Animate (play and export), on its own row under the buttons
         self.mode_var = tk.StringVar(value="manual")
         mode_frame = tk.Frame(self.controls_frame)
-        mode_frame.grid(row=2, column=0, columnspan=6, sticky="w", padx=5)
+        mode_frame.grid(row=2, column=0, columnspan=6, sticky="ew", padx=5)
         tk.Label(mode_frame, text="Mode:").pack(side=tk.LEFT)
         for text, value in (("Manual", "manual"), ("Animate", "animate")):
             radio = tk.Radiobutton(mode_frame, text=text, variable=self.mode_var, value=value,
@@ -318,7 +434,7 @@ class ArmApp:
         self.sing_var = tk.BooleanVar(value=False)
         sing_box = tk.Checkbutton(mode_frame, text="Singularity warnings", variable=self.sing_var,
                                   command=self.on_sing_toggle)
-        sing_box.pack(side=tk.LEFT, padx=(30, 0))
+        sing_box.pack(side=tk.LEFT, padx=(15, 0))
         self.motion_widgets.append(sing_box)
         self.add_two_link_tip(sing_box, SINGULARITY_HELP, MANY_SINGULARITIES)   # hover to learn what a singularity is
 
@@ -326,7 +442,7 @@ class ArmApp:
         self.smart_var = tk.BooleanVar(value=False)
         smart_box = tk.Checkbutton(mode_frame, text="Smart solver", variable=self.smart_var,
                                    command=self.on_smart_toggle)
-        smart_box.pack(side=tk.LEFT, padx=(15, 0))
+        smart_box.pack(side=tk.LEFT, padx=(8, 0))
         self.motion_widgets.append(smart_box)
         self.tooltips.append(Tooltip(smart_box, SMART_HELP))
 
@@ -334,10 +450,28 @@ class ArmApp:
         self.add_link_btn = tk.Button(mode_frame, text="+", width=2, command=self.add_link)
         self.links_label = tk.Label(mode_frame, text="", width=8)
         self.remove_link_btn = tk.Button(mode_frame, text="-", width=2, command=self.remove_link)
-        self.remove_link_btn.pack(side=tk.LEFT, padx=(30, 0))
+        self.remove_link_btn.pack(side=tk.LEFT, padx=(12, 0))
         self.links_label.pack(side=tk.LEFT)
         self.add_link_btn.pack(side=tk.LEFT)
         self.tooltips += [Tooltip(w, LINKS_HELP) for w in (self.remove_link_btn, self.links_label, self.add_link_btn)]
+
+        # optional readouts. They only change what's drawn, not the motion, so they stay unlocked during a sweep
+        self.hand_var = tk.BooleanVar(value=False)
+        hand_box = tk.Checkbutton(mode_frame, text="Hand velocity", variable=self.hand_var, command=self.on_hand_toggle)
+        hand_box.pack(side=tk.LEFT, padx=(12, 0))
+        self.tooltips.append(Tooltip(hand_box, HAND_SPEED_HELP))
+        self.jacobian_var = tk.StringVar(value="off")
+        jacobian_button = tk.Menubutton(mode_frame, text="Jacobian", indicatoron=True, relief=tk.RAISED)
+        jacobian_menu = tk.Menu(jacobian_button, tearoff=False)
+        for text, value in (("Off", "off"), ("J", "j"), ("J and inverse", "both")):
+            jacobian_menu.add_radiobutton(label=text, variable=self.jacobian_var, value=value,
+                                          command=self.on_jacobian_change)
+        jacobian_button.config(menu=jacobian_menu)
+        jacobian_button.pack(side=tk.LEFT, padx=(6, 0))
+        self.tooltips.append(Tooltip(jacobian_button, JACOBIAN_HELP))
+        # this row is long. Fill the window's width without asking for more, or the grid stretches the whole window
+        mode_frame.config(width=1, height=max(widget.winfo_reqheight() for widget in mode_frame.winfo_children()))
+        mode_frame.pack_propagate(False)
 
         # status text, on its own row under the mode (export progress and save location)
         self.status_var = tk.StringVar(value="Manual mode: click the plot, or jog and Add point, to build a path. Then switch to Animate to play it")
@@ -452,9 +586,21 @@ class ArmApp:
             widget.destroy()
         self.angle_sliders = []
         self.length_sliders = []
+        self.mass_frames = []       # one per link, shown while Physics is checked
+        self.mass_tips = []
         for i, link in enumerate(self.arm.links):
-            # column 0: name
-            tk.Label(self.link_rows, text=f"Link {i+1}").grid(row=i, column=0, padx=5)
+            # column 0: name, with the mass under it
+            name_frame = tk.Frame(self.link_rows)
+            name_frame.grid(row=i, column=0, padx=5)
+            tk.Label(name_frame, text=f"Link {i+1}").pack()
+            mass_frame = tk.Frame(name_frame)
+            mass_box = self.mass_box(mass_frame, link, "mass")
+            mass_box.pack(side=tk.LEFT)
+            tk.Label(mass_frame, text="kg").pack(side=tk.LEFT)
+            self.mass_tips.append(Tooltip(mass_box, MASS_HELP))
+            self.mass_frames.append(mass_frame)
+            if self.physics_var.get():
+                mass_frame.pack()
 
             # column 1: angle (degrees externally, radians internally)
             angle = tk.Scale(
@@ -489,8 +635,11 @@ class ArmApp:
         self.slider_degrees = [0.0] * len(self.arm.links)
         self.sync_sliders_from_arm()            # sets the angle sliders and slider_degrees
 
-        for widget in [self.link_canvas, self.link_rows] + self.link_rows.winfo_children():
+        widgets = [self.link_canvas, self.link_rows]
+        for widget in widgets:                  # the list grows as it goes, so this reaches every widget inside
             widget.bind("<MouseWheel>", self.on_link_scroll)
+            if widget is not self.link_canvas:
+                widgets += widget.winfo_children()
         self.link_rows.update_idletasks()
         self.link_canvas.configure(scrollregion=(0, 0, 0, self.link_rows.winfo_reqheight()))
 
@@ -597,6 +746,7 @@ class ArmApp:
         """
         self.last_target = None         # the hand has moved off the last clicked point
         self.last_arcs = {}             # arcs of the old arm
+        self.build_torque_rows()        # before the sliders: making those redraws the arm, which fills this table in
         self.build_link_rows()
         self.build_speed_rows()
         self.reset_speeds()
@@ -805,6 +955,7 @@ class ArmApp:
 
         if self.last_target is not None:
             self.solve_and_apply(self.last_target)
+        self.on_load_change()       # torque peaks start over, now that the arm has settled
 
     def on_elbow_toggle(self):
         """
@@ -862,6 +1013,62 @@ class ArmApp:
             self.show_status(f"Smart solver on: straight-line moves slow down to keep joints under {self.speed_limit}°/s")
         else:
             self.show_status("Smart solver off: straight-line moves play at normal speed")
+
+    def on_physics_toggle(self):
+        """
+        Checkbox clicked: swap the joint speed and holding torque tables, and show or hide Gravity and the mass boxes.
+        Works mid-sweep too
+        """
+        if self.physics_var.get():
+            self.speed_table.pack_forget()
+            self.torque_table.pack(fill=tk.X)
+            self.gravity_box.pack(side=tk.LEFT)
+            for frame in self.mass_frames:
+                frame.pack()
+            self.show_status("Physics on: set the masses and see the torque each joint needs to hold the arm still")
+        else:
+            self.torque_table.pack_forget()
+            self.speed_table.pack(fill=tk.X)
+            self.gravity_box.pack_forget()
+            for frame in self.mass_frames:
+                frame.pack_forget()
+            self.show_status("Physics off")
+
+    def on_load_change(self):
+        """
+        A mass, the payload or Gravity changed: the old peaks no longer mean anything, so start them over
+        """
+        self.reset_peak_torques()
+        self.show_torques()
+
+    def on_hand_toggle(self):
+        """
+        Checkbox clicked: show or hide the hand's row in the speed table and its arrow. Works mid-sweep too
+        """
+        shown = self.hand_var.get()
+        for widget in self.hand_row_widgets:
+            if shown:
+                widget.grid()
+            else:
+                widget.grid_remove()
+        if not shown:
+            self.view.set_velocity((0.0, 0.0), self.top_hand_speed)
+        self.canvas.draw_idle()
+        self.show_status("Hand velocity on: play a sweep to see the hand's speed and direction" if shown
+                         else "Hand velocity off")
+
+    def on_jacobian_change(self):
+        """
+        Jacobian menu: show nothing, J above the plot, or its inverse beside the plot too. Works mid-sweep too
+        """
+        mode = self.jacobian_var.get()
+        self.view.show_jacobian(mode)
+        self.canvas.draw_idle()
+        self.show_status({
+            "off": "Jacobian off",
+            "j": "Jacobian: one column per joint, top row x, bottom row y",
+            "both": "Inverse Jacobian: joint speeds (rad/s) that move the hand at 1 m/s in x (left) or y (right)",
+        }[mode])
 
     def on_cartesian_toggle(self):
         """
@@ -1207,6 +1414,8 @@ class ArmApp:
 
         frame = self.frames[j]
         self.arm.set_angles(frame["angles"])
+        if i == 0:
+            self.reset_peak_torques()           # new sweep, starting from this pose
 
         # like a real robot: a straight-line move that reaches the caution zone stops with an alarm.
         # Not checked on the segment's own end frames, so the alarm comes from moving, not from standing at a point
@@ -1236,19 +1445,38 @@ class ArmApp:
     def show_speeds(self, speeds, hand_velocity=(0.0, 0.0)):
         """
         Show each joint's speed (degrees/s) and raise its peak if this beats it. Red = over the speed limit.
-        Same for the hand's speed (m/s), and point its arrow along hand_velocity (hidden when standing still)
+        Same for the hand's speed (m/s), and point its arrow along hand_velocity (hidden when standing still
+        or when Hand velocity is unchecked)
         """
         hand_speed = np.hypot(*hand_velocity)
         self.peak_hand_speed = max(self.peak_hand_speed, hand_speed)
         for label, value in zip(self.hand_speed_labels, (hand_speed, self.peak_hand_speed)):
             label.config(text=f"{value:.2f}")
-        self.view.set_velocity(hand_velocity, self.top_hand_speed)
+        self.view.set_velocity(hand_velocity if self.hand_var.get() else (0.0, 0.0), self.top_hand_speed)
 
         self.peak_speeds = np.maximum(self.peak_speeds, speeds)
         for labels, now, peak in zip(self.speed_labels, speeds, self.peak_speeds):
             for label, value in zip(labels, (now, peak)):
                 over = value > self.speed_limit + 0.5       # half a degree of slack for rounding
                 label.config(text=f"{value:.0f}", fg="#d62728" if over else self.speed_fg)
+
+    def reset_peak_torques(self):
+        """
+        Forget the largest holding torques so far
+        """
+        self.peak_torques = np.zeros(len(self.arm.links))
+
+    def show_torques(self):
+        """
+        Show the torque each joint needs to hold the current pose, and keep the largest in either direction as its peak
+        """
+        torques = self.arm.holding_torques(self.gravity if self.gravity_var.get() else 0.0)
+        self.peak_torques = np.where(np.abs(torques) > np.abs(self.peak_torques), torques, self.peak_torques)
+        for labels, now, peak in zip(self.torque_labels, torques, self.peak_torques):
+            for label, value in zip(labels, (now, peak)):
+                # fewer decimals for bigger numbers, so they always fit
+                decimals = 2 if abs(value) < 99.995 else 1 if abs(value) < 999.95 else 0
+                label.config(text=f"{round(value, decimals) + 0.0:.{decimals}f}")     # + 0.0 turns -0.00 into 0.00
 
     def singularity_alarm(self, k, margin):
         """
@@ -1356,6 +1584,7 @@ class ArmApp:
         hand = self.arm.end_effector()
         self.hand_readout.set(f"X: {hand[0]:.2f} Y: {hand[1]:.2f}")
         self.update_meter()
+        self.show_torques()
         # update
         self.view.update()
         self.canvas.draw_idle()

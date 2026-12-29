@@ -1,6 +1,8 @@
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle, FancyArrowPatch, Wedge
+from matplotlib.lines import Line2D
+from matplotlib.text import Annotation
 
 CAUTION_COLOR = '#ff9f1c'      # amber: near a singularity
 VELOCITY_COLOR = '#9467bd'     # purple: which way the hand is moving
@@ -46,6 +48,21 @@ class ArmView:
                                                                 zorder=8, visible=False))
         # faint dotted line: the route the ghost's hand takes in a joint sweep (differs from the arm's when lengths differ)
         self.ghost_path_line = self.ax.plot([], [], ':', color='C0', alpha=0.5, zorder=1)[0]
+        # the Jacobian, in the strip above the plot where the title goes. Hidden until show_jacobian(True)
+        self.matrix_text = self.fig.text(0.5125, 0.93, "", family='monospace', fontsize=10, linespacing=1.3,
+                                         ha='center', va='center', visible=False)
+        # "J =" sticks to the matrix's left edge, wherever that is for this many columns
+        self.matrix_name = self.fig.add_artist(Annotation("J =", xy=(0, 0.5), xycoords=self.matrix_text, xytext=(-5, 0),
+                                                          textcoords='offset points', family='monospace', fontsize=10,
+                                                          ha='right', va='center', visible=False))
+        # its inverse, in the empty margin right of the plot: one row per link, each number its own text so it can turn red
+        self.jacobian_mode = "off"      # "off", "j" or "both"
+        self.inverse_limit = np.inf     # entries beyond this (rad/s per m/s) are red. Set by the app
+        self.inverse_name = self.fig.text(0.89, 0, "", family='monospace', fontsize=10, ha='center', va='center')
+        self.inverse_note = self.fig.text(0.89, 0.42, "singular:\nno inverse", fontsize=9, color='#d62728',
+                                          ha='center', va='center')
+        self.inverse_cells = []         # rows of two texts, rebuilt when the number of links changes
+        self.inverse_brackets = [self.fig.add_artist(Line2D([], [], color='k', linewidth=1)) for _ in range(2)]
         self.setup_axes()
         self.update()
 
@@ -160,6 +177,66 @@ class ArmView:
         self.velocity_arrow.set_positions(tuple(hand), tuple(tip))
         self.velocity_arrow.set_visible(True)
 
+    def show_jacobian(self, mode):
+        """
+        "off", "j" (the matrix above the plot) or "both" (its inverse beside the plot too).
+        J takes the title's place, and the plot shrinks a little to make room
+        """
+        self.jacobian_mode = mode
+        shown = mode != "off"
+        self.matrix_text.set_visible(shown)
+        self.matrix_name.set_visible(shown)
+        self.ax.title.set_visible(not shown)
+        self.fig.subplots_adjust(top=0.86 if shown else 0.92)
+        self.update_inverse()
+
+    def update_matrix(self):
+        """
+        Write out the arm's Jacobian: 2 rows (x, y) and one column per link
+        """
+        x_row, y_row = [" ".join(f"{value:6.2f}" for value in np.round(row, 2) + 0.0)     # + 0.0 turns -0.00 into 0.00
+                        for row in self.arm.jacobian()]
+        self.matrix_text.set_text(f"⎡{x_row} ⎤\n⎣{y_row} ⎦")
+
+    def update_inverse(self):
+        """
+        Write out the inverse Jacobian: one row per link, columns x and y. Red entries are over inverse_limit.
+        At a singular pose there is no inverse, so say that instead
+        """
+        shown = self.jacobian_mode == "both"
+        inverse = self.arm.inverse_jacobian() if shown else None
+        self.inverse_name.set_visible(shown)
+        self.inverse_note.set_visible(shown and inverse is None)
+        for artist in self.inverse_brackets + [cell for row in self.inverse_cells for cell in row]:
+            artist.set_visible(inverse is not None)
+        if not shown:
+            return
+
+        count = len(self.arm.links)
+        middle, spacing = 0.42, 0.05                            # rows centered beside the plot, as shares of the figure
+        top = middle + spacing * count / 2
+        self.inverse_name.set_text("J⁻¹ =" if count == 2 else "J⁺ =")      # with 3+ links it's the pseudoinverse
+        self.inverse_name.set_y(top + 0.05)
+        if inverse is None:
+            return
+
+        if len(self.inverse_cells) != count:
+            for row in self.inverse_cells:
+                for cell in row:
+                    cell.remove()
+            self.inverse_cells = [[self.fig.text(x, top - spacing * (i + 0.5), "", family='monospace', fontsize=9,
+                                                 ha='right', va='center_baseline') for x in (0.885, 0.975)]
+                                  for i in range(count)]
+        for cells, values in zip(self.inverse_cells, inverse):
+            for cell, value in zip(cells, values):
+                # fewer decimals as the numbers blow up, so they always fit
+                decimals = 2 if abs(value) < 99.995 else 1 if abs(value) < 999.95 else 0
+                cell.set_text(f"{round(value, decimals) + 0.0:.{decimals}f}")
+                cell.set_color('#d62728' if abs(value) > self.inverse_limit else 'k')
+        bottom = top - spacing * count
+        for bracket, side, tick in zip(self.inverse_brackets, (0.795, 0.985), (0.008, -0.008)):
+            bracket.set_data([side + tick, side, side, side + tick], [top, top, bottom, bottom])
+
     def update_caution_bands(self):
         """
         Size the amber bands from the arm's lengths: from each reach ring in to where the margin reaches caution_margin
@@ -198,3 +275,5 @@ class ArmView:
         self.outer_reach.set_radius(self.arm.reach())
         self.inner_reach.set_radius(self.arm.min_reach())
         self.update_caution_bands()
+        self.update_matrix()
+        self.update_inverse()

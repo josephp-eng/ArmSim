@@ -20,7 +20,9 @@ A planar robot arm simulator with 2 to 6 links. Move the arm by hand, click a ta
 - **Singularity warnings:** a live meter shows how close the elbow is to straight or fully folded, and the zones near them are shaded amber on the plot. A straight-line segment that passes through a zone is drawn orange. If you play it anyway, the arm stops there with a singularity alarm, like an industrial robot. Joint moves pass through without trouble. The zones and alarm are off by default: check **Singularity warnings** to turn them on. 2 links only.
 - **Smart solver:** check it and straight-line sweeps slow down near singularities instead of stopping, so no joint turns faster than 200°/s. Off by default.
 - **Joint speed readout:** each joint's speed during a sweep and its peak, in degrees per second. Over 200°/s shows in red.
-- **Hand speed readout:** the hand's speed during a sweep and its peak, in meters per second (a length of 1.0 counts as 1 m). A purple arrow at the hand points the way it's moving and grows with its speed.
+- **Hand velocity:** check it to see the hand's speed during a sweep and its peak, in meters per second (a length of 1.0 counts as 1 m). A purple arrow at the hand points the way it's moving and grows with its speed. Off by default.
+- **Jacobian:** a dropdown that shows the Jacobian matrix above the plot, live for the current pose, with one column per link. **J and inverse** adds the inverse beside the plot: the joint speeds needed to move the hand at 1 m/s in x or y. Entries over 200°/s are red. Off by default.
+- **Physics:** check it to give the links mass and swap the joint speeds for the torque each joint needs to hold the arm still. Set each link's mass and a payload at the hand, and turn gravity off for an arm lying flat. Off by default.
 - **Hover help:** rest the mouse on a setting for a short explanation of it.
 - **GIF export:** writes the path out and back (P1 → … → last → … → P1) as a loop to `Pictures/ArmSim/`.
 
@@ -59,7 +61,7 @@ The app has two modes, picked at the bottom of the window:
 | **Manual** (default) | Move the sliders, jog the hand, click the plot, add and edit points, clear points |
 | **Animate** | Play the sweep, export a GIF. The manual controls are locked so they can't fight the animation |
 
-Flip elbow, Show ghost, Cartesian Mode, Singularity warnings, Smart solver and the **+**/**-** link buttons work in both modes, but they are locked while a sweep is playing. The status line at the bottom explains anything that is refused.
+Flip elbow, Show ghost, Cartesian Mode, Singularity warnings, Smart solver and the **+**/**-** link buttons work in both modes, but they are locked while a sweep is playing. Hand velocity, Jacobian and Physics only change what is shown, so they are never locked. Anything showing on the plot, like the arrow or the matrix, also appears in an exported GIF. The status line at the bottom explains anything that is refused.
 
 ### With 3 or more links
 
@@ -211,6 +213,36 @@ $J_i$ is column $i$ and $(x_i, y_i)$ is where joint $i$ sits. Turning one joint 
 
 $J$ changes with the pose, so each frame uses the pose halfway between it and the frame before. The readout is the length of $(v_x, v_y)$. The arrow is scaled to the sweep's top speed, so compare two sweeps by their numbers, not their arrows.
 
+### Inverse Jacobian
+
+The inverse answers the opposite question: which joint speeds give the hand velocity you want?
+
+```math
+\dot\theta = J^{-1} \begin{bmatrix} v_x \\ v_y \end{bmatrix} \qquad J^{+} = J^T (J J^T)^{-1}
+```
+
+The first column is the joint speeds (rad/s) that move the hand at 1 m/s in x, and the second is the same for y. With 2 links, $J$ is square and $J^{+}$ is its true inverse $J^{-1}$. With 3+ links, infinitely many joint speeds give the same hand velocity, and the pseudoinverse $J^{+}$ picks the smallest set (the least sum of squares).
+
+Near a singularity the numbers blow up, because $\det J$ is close to zero and the inverse divides by it. At one, there is no inverse, and the app says so.
+
+### Holding torque
+
+The Jacobian's transpose turns a force at the hand into the torques it causes at the joints. To hold still, the joints push back with the opposite. A payload $m_p$ pulls down with $F = (0, -m_p g)$, so holding it takes:
+
+```math
+\tau = -J^T F
+```
+
+Each link's weight works the same way, pulling at the link's middle and using the Jacobian of that point. A joint carries only the links after it, so the weights add up toward the base. Written out for one joint, that is every weight it carries times its horizontal distance from the joint:
+
+```math
+\tau_i = g \sum_{k \ge i} m_k (x_k - x_i) + g\, m_p (x_{hand} - x_i)
+```
+
+Lengths count as meters and masses as kilograms, so torques are in N·m, and positive is counterclockwise. An arm pointing straight up needs none, and one stretched out level needs the most.
+
+This is the torque for standing still. During a sweep, speeding up and slowing down would take more, and that isn't included.
+
 ### Smart solver
 
 Near a singularity, a small step of the hand needs a large turn of the joints. The path can't change, because the hand has to stay on the line, so the timing does:
@@ -311,7 +343,7 @@ Export runs the same frames forward and then backward, retracing the path to P1,
 
 ## Future plans
 
-- **Physics monitoring:** link masses, and the torque each joint needs to hold the arm and a payload up against gravity.
+- **Singularity tools for 3+ links:** use the Jacobian to measure how close a longer arm is to singular.
 
 ## License
 

@@ -4,9 +4,10 @@ class Link:
     """
     A link and the link's revolute joint at its start
     """
-    def __init__(self,length=1.0,angle=0.0):
+    def __init__(self,length=1.0,angle=0.0,mass=1.0):
         self.length = length    # distance from joint N to N+1
         self.angle = angle      # radian angle relative to previous link
+        self.mass = mass        # kg, balanced at the link's middle
 
     def transform(self):
         """
@@ -34,6 +35,7 @@ class Arm:
     def __init__(self,links,base=(0.0,0.0)):
         self.links = links      # list of link objects
         self.base = base        # where joint 0 is
+        self.payload = 0.0      # kg carried at the hand
 
     def set_angles(self, angles):
         """
@@ -137,14 +139,51 @@ class Arm:
         from joint to hand: (rx, ry) becomes (-ry, rx). Uses the arm's current angles, or the given ones
         """
         positions = self.joint_positions() if angles is None else self.positions_for(angles)
-        to_hand = positions[-1] - positions[:-1]                # from each joint to the hand
-        return np.array([-to_hand[:, 1], to_hand[:, 0]])
+        return self.point_jacobian(positions[-1], positions[:-1])
+
+    def point_jacobian(self, point, joints):
+        """
+        The same matrix for any point on the arm, given the positions of the joints that move it
+        """
+        to_point = point - joints                               # from each joint to the point
+        return np.array([-to_point[:, 1], to_point[:, 0]])
 
     def hand_velocity(self, joint_speeds, angles=None):
         """
         Hand velocity (vx, vy) = J * joint speeds. Joint speeds in rad/s, signed (counterclockwise is positive)
         """
         return self.jacobian(angles) @ np.asarray(joint_speeds, dtype=float)
+
+    def holding_torques(self, gravity=9.81, angles=None):
+        """
+        Torque (N*m) each joint needs to hold the pose still against gravity, counterclockwise positive.
+        J^T turns a force at a point into the joint torques it causes, so holding against it takes -J^T * force.
+        Every weight adds its share: each link's at its middle, and the payload's at the hand.
+        Holding still only: speeding up and slowing down would take more
+        """
+        positions = self.joint_positions() if angles is None else self.positions_for(angles)
+        joints = positions[:-1]
+        middles = (positions[:-1] + positions[1:]) / 2
+        torques = -self.point_jacobian(positions[-1], joints).T @ [0, -self.payload * gravity]
+        for k, link in enumerate(self.links):
+            # link k is only carried by the joints up to its own; the ones after it don't feel its weight
+            carriers = joints[:k + 1]
+            torques[:k + 1] -= self.point_jacobian(middles[k], carriers).T @ [0, -link.mass * gravity]
+        return torques
+
+    def inverse_jacobian(self, angles=None):
+        """
+        The Nx2 matrix that goes the other way: joint speeds = inverse * hand velocity.
+        Column 1 is how fast each joint must turn (rad/s) to move the hand at 1 m/s in x, column 2 the same for y.
+        J^T (J J^T)^-1 is the true inverse with 2 links. With more, J isn't square and many joint speeds give
+        the same hand velocity: this picks the smallest set (the pseudoinverse).
+        None if the arm is singular, when some hand velocities are impossible
+        """
+        J = self.jacobian(angles)
+        easiest, hardest = np.linalg.svd(J, compute_uv=False)   # hand speed in its easiest and hardest directions
+        if hardest < 1e-4 * easiest:
+            return None
+        return J.T @ np.linalg.inv(J @ J.T)
 
     def mirrored_angles(self):
         """
