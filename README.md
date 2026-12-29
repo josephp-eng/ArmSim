@@ -1,31 +1,44 @@
 # ArmSim
 
-A planar robot arm simulator with 2 to 6 links. Move the arm by hand, click a target and let inverse kinematics (IK) solve the joint angles, then teach a path of points and play it back or export it as a looping GIF.
+A planar robot arm simulator with 2 to 6 links. Move the arm by hand, click a target and let inverse kinematics (IK) solve the joint angles, then teach a path of points and play it back or export it as a looping GIF. Optional tools show the physics behind the motion: the Jacobian, hand velocity, singularities and the torque each joint needs.
 
 ![Sweep example](sweep.gif)
 
+With **Hand velocity** and **Jacobian** on, the arrow shows which way the hand is moving and the matrix updates live:
+
+![Sweep with the hand velocity arrow and live Jacobian matrix](jacobian.gif)
+
 ## Features
+
+### Moving the arm
 
 - **2 to 6 links:** add or remove links with **+** and **-** at any time, except while a sweep is playing. The slider area scrolls when they don't all fit.
 - **Forward kinematics:** angle and length sliders for each link, drawn live with matplotlib.
 - **Inverse kinematics:** click anywhere on the plot and the arm reaches for it. Unreachable targets show a red X.
 - **Elbow flip and ghost:** switch between the two elbow solutions, and optionally show the other one as a faint "ghost" arm. Dragging the elbow slider past straight switches **Flip elbow** to match. 2 links only.
 - **Jog pad:** nudge the hand in X/Y by a chosen step size, with a live X/Y readout.
+
+### Paths and sweeps
+
 - **Teach a path:** build a list of points (P1 → P2 → P3 → …) by clicking the plot, or by jogging and pressing **Add point**. The Points panel lets you select a point (the arm moves to it), move it to the hand with **Update point**, reorder it with **Up**/**Down**, or **Delete** it. The arm stops briefly at each point, like a real robot's exact-stop moves.
 - **Two sweep types:**
-  - *Joint space* (default): every joint turns at a steady rate. The hand follows a curve.
+  - *Joint space* (default): all the joints turn together, starting and stopping at the same time. The hand follows a curve.
   - *Cartesian*: the hand moves in a straight line, solving IK on every frame.
 - **Path preview:** a dotted line shows the route before you play it. It turns red when the sweep can't be done (for example, a straight line that crosses the unreachable zone near the base).
 - **Smooth motion:** sweeps ease in and out instead of starting and stopping abruptly.
-- **Singularity meter:** shows live how close the arm is to a singularity, for any number of links.
-- **Singularity warnings:** the zones where the elbow is close to straight or fully folded are shaded amber on the plot. A straight-line segment that passes through a zone is drawn orange. If you play it anyway, the arm stops there with a singularity alarm, like an industrial robot. Joint moves pass through without trouble. The zones and alarm are off by default: check **Singularity warnings** to turn them on. 2 links only.
 - **Smart solver:** check it and straight-line sweeps slow down near singularities instead of stopping, so no joint turns faster than 200°/s. Off by default.
+- **GIF export:** writes the path out and back (P1 → … → last → … → P1) as a loop to `Pictures/ArmSim/`.
+
+### Readouts and physics
+
 - **Joint speed readout:** each joint's speed during a sweep and its peak, in degrees per second. Over 200°/s shows in red.
 - **Hand velocity:** check it to see the hand's speed during a sweep and its peak, in meters per second (a length of 1.0 counts as 1 m). A purple arrow at the hand points the way it's moving and grows with its speed. Off by default.
 - **Jacobian:** a dropdown that shows the Jacobian matrix above the plot, live for the current pose, with one column per link. **J and inverse** adds the inverse beside the plot: the joint speeds needed to move the hand at 1 m/s in x or y. Entries over 200°/s are red. Off by default.
-- **Physics:** check it to give the links mass and swap the joint speeds for the torque each joint needs to hold the arm still. Set each link's mass and a payload at the hand, and turn gravity off for an arm lying flat. Off by default.
-- **Hover help:** rest the mouse on a setting for a short explanation of it.
-- **GIF export:** writes the path out and back (P1 → … → last → … → P1) as a loop to `Pictures/ArmSim/`.
+- **Physics:** check it to give the links mass and swap the joint speeds for the torque each joint needs to hold the arm still. Set each link's mass and a payload at the hand (up to 20 kg each), and turn gravity off for an arm lying flat. Off by default.
+- **Singularity meter:** shows live how close the arm is to a singularity, a pose where the hand loses a direction it can move in. In degrees with 2 links, and as a percentage with 3 or more.
+- **Singularity warnings:** the zones where the elbow is close to straight or fully folded are shaded amber on the plot. A straight-line segment that passes through a zone is drawn orange. If you play it anyway, the arm stops there with a singularity alarm, like an industrial robot. Joint moves pass through without trouble. The zones and alarm are off by default: check **Singularity warnings** to turn them on. 2 links only.
+
+Rest the mouse on a setting for a short explanation of it.
 
 ## Download (Windows)
 
@@ -62,7 +75,11 @@ The app has two modes, picked at the bottom of the window:
 | **Manual** (default) | Move the sliders, jog the hand, click the plot, add and edit points, clear points |
 | **Animate** | Play the sweep, export a GIF. The manual controls are locked so they can't fight the animation |
 
-Flip elbow, Show ghost, Cartesian Mode, Singularity warnings, Smart solver and the **+**/**-** link buttons work in both modes, but they are locked while a sweep is playing. Hand velocity, Jacobian and Physics only change what is shown, so they are never locked. Anything showing on the plot, like the arrow or the matrix, also appears in an exported GIF. The status line at the bottom explains anything that is refused.
+Flip elbow, Show ghost, Cartesian Mode, Singularity warnings, Smart solver and the **+**/**-** link buttons work in both modes, but they are locked while a sweep is playing. Hand velocity, Jacobian and Physics, with its masses, only change what is shown, so they are never locked.
+
+Physics swaps the joint speed table for the torque table, which also hides the hand's speed. The arrow stays. An exported GIF includes everything on the plot, like the arrow and the matrices, but not the tables beside it.
+
+The status line at the bottom explains anything that is refused.
 
 ### With 3 or more links
 
@@ -71,7 +88,7 @@ Some tools need exactly 2 links and are grayed out otherwise. Hover over one to 
 | Tool | Why it needs 2 links |
 |---|---|
 | Flip elbow, Show ghost | A 2-link arm can reach a point in exactly two ways, so there is one "other" elbow. With 3+ links there are infinitely many ways. |
-| Singularity warnings | They judge the arm by its one elbow angle, which matches one distance from the base. A longer arm is singular only when all its links lie along one line, which depends on every joint together, so there is no fixed zone to draw. The Singularity meter still works. |
+| Singularity warnings | The zones and the alarm judge the arm by its one elbow angle, which matches one distance from the base. A longer arm is singular only when all its links lie along one line, which depends on every joint together, so there is no fixed zone to draw. The Singularity meter still works. |
 
 Everything else works with any number of links, including Cartesian Mode and Smart solver, which watches joint speed rather than the elbow.
 
@@ -162,7 +179,7 @@ $\Delta$ is wrapped into $[-\pi, \pi)$, so each joint takes the short way around
 \theta(t) = \theta_{start} + t\,\Delta
 ```
 
-Each segment starts exactly where the previous one ended, so the joints never jump a full turn at a point. The joints move at a steady rate, so the hand traces a curve, not a straight line. The ghost's turn is wrapped relative to the arm's, so near 180° the two don't go opposite ways. Its curve can differ from the arm's when the links have different lengths, and it is shown as a faint blue dotted line.
+Each segment starts exactly where the previous one ended, so the joints never jump a full turn at a point. The hand is only aimed at the two ends, so between them it traces a curve, not a straight line. The ghost's turn is wrapped relative to the arm's, so near 180° the two don't go opposite ways. Its curve can differ from the arm's when the links have different lengths, and it is shown as a faint blue dotted line.
 
 ### Cartesian sweep
 
@@ -184,7 +201,7 @@ With 2 links, the arm is *singular* when the elbow is straight ($\theta_2 = 0°$
 
 so there is a direction the hand can't move in, however fast the joints turn. Near those poses, a straight-line move needs very fast joint motion.
 
-The app measures closeness as the elbow's distance in degrees from 0° or 180° (the meter, 0–90°). Inside 15° counts as the caution zone. The zone's edges on the plot come from the law of cosines,
+With 2 links, the meter shows the elbow's distance in degrees from 0° or 180°, so it runs from 0° to 90°. Inside 15° counts as the caution zone. The zone's edges on the plot come from the law of cosines,
 
 ```math
 d = \sqrt{L_1^2 + L_2^2 + 2 L_1 L_2 \cos\theta_2}
@@ -210,7 +227,7 @@ A joint's speed is how far it turned since the last frame, divided by how long a
 
 These are the sweep's planned speeds. If the computer draws frames more slowly than that, the arm on screen moves slower than the numbers say.
 
-### Hand speed
+### Hand velocity
 
 The Jacobian $J$ turns joint speeds into the hand's velocity, for any number of links:
 
@@ -232,7 +249,7 @@ The inverse answers the opposite question: which joint speeds give the hand velo
 
 The first column is the joint speeds (rad/s) that move the hand at 1 m/s in x, and the second is the same for y. With 2 links, $J$ is square and $J^{+}$ is its true inverse $J^{-1}$. With 3+ links, infinitely many joint speeds give the same hand velocity, and the pseudoinverse $J^{+}$ picks the smallest set (the least sum of squares).
 
-Near a singularity the numbers blow up, because $\det J$ is close to zero and the inverse divides by it. At one, there is no inverse, and the app says so.
+Near a singularity the numbers blow up, because the inverse divides by $\det J$ (or $\det JJ^T$ with 3+ links), which is close to zero. At one, there is no inverse, and the app says so.
 
 ### Holding torque
 
@@ -287,20 +304,21 @@ A sweep of $N$ frames has 60 per segment, plus any that Smart solver adds. The G
 
 | File | Job |
 |---|---|
-| `arm.py` | `Link` and `Arm`: the arm's shape, angles and forward kinematics (where each joint is). Knows nothing about the screen. |
+| `arm.py` | `Link` and `Arm`: the arm's shape, angles and masses, and the math on them: forward kinematics, the Jacobian and its inverse, holding torques and closeness to singularities. Knows nothing about the screen. |
 | `solver.py` | `IKSolver`: turns a target point into joint angles, with a formula for 2 links and damped least squares for more. Returns `None` if the point can't be reached. |
-| `view.py` | `ArmView`: draws the arm, ghost, markers and paths with matplotlib. Only draws, never decides. |
-| `app.py` | `ArmApp`: the Tk window, the buttons, planning the sweeps and all the decisions. Connects the others. |
+| `view.py` | `ArmView`: draws the arm, ghost, markers, paths, velocity arrow and Jacobian matrices with matplotlib. Only draws, never decides. |
+| `app.py` | `ArmApp`: the Tk window, the buttons, the speed and torque tables, planning the sweeps and all the decisions. Connects the others. |
 | `tooltip.py` | `Tooltip`: the small help box that appears when the mouse rests on a control. |
-| `test_armsim.py` | Tests for the arm, the solver and the straight-line check. |
+| `test_armsim.py` | Tests for the arm, the Jacobian, holding torques, the solver and the straight-line check. |
 
 ```mermaid
 flowchart LR
     User([User]) -->|clicks, sliders, buttons| App[app.py<br/>ArmApp]
     App -->|target point| Solver[solver.py<br/>IKSolver]
     Solver -->|joint angles or None| App
-    App -->|set angles / lengths| Arm[arm.py<br/>Arm + Link]
-    Arm -->|joint positions| View[view.py<br/>ArmView]
+    App -->|set angles, lengths, masses| Arm[arm.py<br/>Arm + Link]
+    Arm -->|hand velocity, torques, singularity meter| App
+    Arm -->|joint positions, Jacobian| View[view.py<br/>ArmView]
     App -->|what to draw| View
     View -->|matplotlib figure| Screen([Window])
 ```
@@ -336,13 +354,13 @@ flowchart TD
     L -- yes --> SM{Smart solver?}
     SM -- no --> CP[Line frames: point on the line<br/>at eased t, then IK]
     SM -- yes --> SP[Line frames, slowed where a joint<br/>would pass 200°/s]
-    JP --> Lock[Work out joint speeds,<br/>lock the motion checkboxes]
+    JP --> Lock[Work out joint speeds and hand velocity,<br/>lock the motion checkboxes]
     CP --> Lock
     SP --> Lock
     Lock --> Loop[Next frame: set the arm]
     Loop --> Alarm{Cartesian, warnings on, Smart solver off,<br/>and inside the caution zone?}
     Alarm -- yes --> Stop[Singularity alarm: stop here, unlock controls]
-    Alarm -- no --> Draw[Draw arm and ghost, show joint speeds]
+    Alarm -- no --> Draw[Draw arm, ghost and arrow,<br/>update speeds, torques and meter]
     Draw --> Last{Last frame?}
     Last -- no --> Loop
     Last -- yes --> Done[Sync sliders, unlock controls]

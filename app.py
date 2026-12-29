@@ -17,7 +17,7 @@ SINGULARITY_HELP = (
     "A singularity is a pose where the elbow is straight or fully folded. There, the hand can't "
     "move in one direction (along the arm), however fast the joints turn.\n\n"
     "Nearby, a straight-line move needs the joints to spin very fast, so real robots stop with an alarm. "
-    "Joint moves are fine: the joints just turn at their steady rate.\n\n"
+    "Joint moves are fine: each joint just turns smoothly to its next angle.\n\n"
     "Check to shade the zones amber, mark risky straight-line stretches orange, "
     "and stop Cartesian sweeps that enter them (unless Smart solver is on)."
 )
@@ -80,7 +80,7 @@ MODE_HELP = {
 }
 CARTESIAN_HELP = (
     "How the arm travels between points.\n\n"
-    "Unchecked (joint sweep): every joint turns at a steady rate from one pose to the next. "
+    "Unchecked (joint sweep): all the joints turn together from one pose to the next, easing in and out. "
     "The hand follows a curve (the dotted arc), and it never trips over singularities.\n\n"
     "Checked (Cartesian): the hand moves in a straight line, with IK solved on every frame. "
     "The joints speed up and slow down to keep it straight, so a line through the hole near the base "
@@ -1367,7 +1367,7 @@ class ArmApp:
                     segments.append((run, "caution"))
                 continue
 
-            # joint moves pass through singular poses without trouble: the joints just turn at their steady rate
+            # joint moves pass through singular poses without trouble: each joint just turns to its next angle
             plan = self.plan_joint_sweep(k)
             if plan is not None:                                    # arc worked: draw it and remember it
                 arc = self.sweep_points(*plan)
