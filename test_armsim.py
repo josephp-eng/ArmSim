@@ -77,6 +77,20 @@ class JacobianTests(unittest.TestCase):
             self.assertIsNone(make_arm([1, 0.6, 0.8, 0.5][:len(angles)], angles).inverse_jacobian())
         self.assertIsNotNone(make_arm([1, 0.6], [0.7, np.radians(0.1)]).inverse_jacobian())     # one slider step away
 
+    def test_direction_ratio(self):
+        # joint 2 swings the hand up at 1 m/s, joint 1 up and left at 1 m/s each: a known 2x2 matrix
+        self.assertAlmostEqual(make_arm([1, 1], np.radians([-90, 90])).direction_ratio(), (3 - 5 ** 0.5) / 2)
+        for angles in ([0.7, 0, 0], [0.7, 0, np.pi], [0.7, np.pi, np.pi, 0, 0, 0]):      # all in one line
+            self.assertAlmostEqual(make_arm([1, 0.6, 0.7, 0.5, 0.9, 0.4][:len(angles)], angles).direction_ratio(), 0)
+        # straight except for one joint isn't singular, and bending further from straight raises it
+        bends = [make_arm([1, 1, 1], np.radians([20, 0, bend])).direction_ratio() for bend in (1, 5, 20)]
+        self.assertGreater(bends[0], 0)
+        self.assertEqual(bends, sorted(bends))
+
+    def test_direction_ratio_ignores_size_and_heading(self):
+        small = make_arm([1, 0.5, 0.8], [0.2, 0.9, -0.4]).direction_ratio()
+        self.assertAlmostEqual(make_arm([3, 1.5, 2.4], [2.0, 0.9, -0.4]).direction_ratio(), small)
+
     def test_given_angles_leave_the_arm_alone(self):
         arm = make_arm([1, 1], [0.3, 0.4])
         arm.jacobian([1.0, 2.0])

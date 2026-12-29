@@ -17,7 +17,8 @@ A planar robot arm simulator with 2 to 6 links. Move the arm by hand, click a ta
   - *Cartesian*: the hand moves in a straight line, solving IK on every frame.
 - **Path preview:** a dotted line shows the route before you play it. It turns red when the sweep can't be done (for example, a straight line that crosses the unreachable zone near the base).
 - **Smooth motion:** sweeps ease in and out instead of starting and stopping abruptly.
-- **Singularity warnings:** a live meter shows how close the elbow is to straight or fully folded, and the zones near them are shaded amber on the plot. A straight-line segment that passes through a zone is drawn orange. If you play it anyway, the arm stops there with a singularity alarm, like an industrial robot. Joint moves pass through without trouble. The zones and alarm are off by default: check **Singularity warnings** to turn them on. 2 links only.
+- **Singularity meter:** shows live how close the arm is to a singularity, for any number of links.
+- **Singularity warnings:** the zones where the elbow is close to straight or fully folded are shaded amber on the plot. A straight-line segment that passes through a zone is drawn orange. If you play it anyway, the arm stops there with a singularity alarm, like an industrial robot. Joint moves pass through without trouble. The zones and alarm are off by default: check **Singularity warnings** to turn them on. 2 links only.
 - **Smart solver:** check it and straight-line sweeps slow down near singularities instead of stopping, so no joint turns faster than 200°/s. Off by default.
 - **Joint speed readout:** each joint's speed during a sweep and its peak, in degrees per second. Over 200°/s shows in red.
 - **Hand velocity:** check it to see the hand's speed during a sweep and its peak, in meters per second (a length of 1.0 counts as 1 m). A purple arrow at the hand points the way it's moving and grows with its speed. Off by default.
@@ -70,7 +71,7 @@ Some tools need exactly 2 links and are grayed out otherwise. Hover over one to 
 | Tool | Why it needs 2 links |
 |---|---|
 | Flip elbow, Show ghost | A 2-link arm can reach a point in exactly two ways, so there is one "other" elbow. With 3+ links there are infinitely many ways. |
-| Singularity warnings and meter | They judge the arm by its one elbow angle, which matches one distance from the base. A longer arm is singular only when all its links lie along one line, which depends on every joint together, so there is no fixed zone to draw. |
+| Singularity warnings | They judge the arm by its one elbow angle, which matches one distance from the base. A longer arm is singular only when all its links lie along one line, which depends on every joint together, so there is no fixed zone to draw. The Singularity meter still works. |
 
 Everything else works with any number of links, including Cartesian Mode and Smart solver, which watches joint speed rather than the elbow.
 
@@ -175,7 +176,7 @@ IK is solved for $p(t)$ at every frame. Before playing, the app checks three poi
 
 ### Singularities
 
-This section is about 2 links, which is what the app's singularity tools cover. The arm is *singular* when the elbow is straight ($\theta_2 = 0°$) or fully folded ($\theta_2 = 180°$). The Jacobian, the matrix that turns joint speeds into hand speed, then has determinant
+With 2 links, the arm is *singular* when the elbow is straight ($\theta_2 = 0°$) or fully folded ($\theta_2 = 180°$). The Jacobian, the matrix that turns joint speeds into hand speed, then has determinant
 
 ```math
 \det J = L_1 L_2 \sin\theta_2 = 0
@@ -190,6 +191,14 @@ d = \sqrt{L_1^2 + L_2^2 + 2 L_1 L_2 \cos\theta_2}
 ```
 
 evaluated at $\theta_2 = 15°$ (outer edge) and $165°$ (inner edge). The outer band is much thinner than the inner one: near full stretch, $\cos\theta_2$ is almost flat, so the hand's distance barely changes even as the elbow bends noticeably.
+
+With 3 or more links there is no single elbow to measure. The arm is singular when every link lies along one line, straight or folded, because then no joint can move the hand along that line. The meter uses the Jacobian's two singular values instead, which are the hand's speeds in its fastest and slowest directions for the same amount of joint speed:
+
+```math
+\text{ratio} = \frac{\sigma_{min}(J)}{\sigma_{max}(J)}
+```
+
+It is 0% at a singularity and would be 100% if every direction were equally easy. It doesn't depend on the arm's size or which way it points. Amber starts at 5% and red at 2%, which is about what a 2-link arm with equal links has at 15° and 5° from straight. Most poses are below 50%, so that is a full bar.
 
 ### Joint speed
 
@@ -340,10 +349,6 @@ flowchart TD
 ```
 
 Export runs the same frames forward and then backward, retracing the path to P1, and writes each one into the GIF instead of showing it live. A path that would stop with an alarm can't be exported.
-
-## Future plans
-
-- **Singularity tools for 3+ links:** use the Jacobian to measure how close a longer arm is to singular.
 
 ## License
 

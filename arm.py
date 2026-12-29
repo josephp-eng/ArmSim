@@ -171,6 +171,16 @@ class Arm:
             torques[:k + 1] -= self.point_jacobian(middles[k], carriers).T @ [0, -link.mass * gravity]
         return torques
 
+    def direction_ratio(self, angles=None):
+        """
+        How far any arm is from a singularity, as a share from 0 to 1: how fast the hand can go in its slowest
+        direction compared with its fastest, for the same amount of joint speed.
+        These are the Jacobian's two singular values. 1 = equally easy every way, 0 = singular: every link lies along
+        one line, and no joint can move the hand along it
+        """
+        fastest, slowest = np.linalg.svd(self.jacobian(angles), compute_uv=False)
+        return slowest / fastest
+
     def inverse_jacobian(self, angles=None):
         """
         The Nx2 matrix that goes the other way: joint speeds = inverse * hand velocity.
@@ -179,10 +189,9 @@ class Arm:
         the same hand velocity: this picks the smallest set (the pseudoinverse).
         None if the arm is singular, when some hand velocities are impossible
         """
-        J = self.jacobian(angles)
-        easiest, hardest = np.linalg.svd(J, compute_uv=False)   # hand speed in its easiest and hardest directions
-        if hardest < 1e-4 * easiest:
+        if self.direction_ratio(angles) < 1e-4:
             return None
+        J = self.jacobian(angles)
         return J.T @ np.linalg.inv(J @ J.T)
 
     def mirrored_angles(self):

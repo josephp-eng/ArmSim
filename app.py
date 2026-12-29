@@ -100,12 +100,18 @@ MANY_ELBOWS = (
     "A 2-link arm has exactly two ways to reach a point, so there is one other elbow to flip to or show. "
     "With 3 or more links there are infinitely many ways, so there is no single \"other\" one."
 )
+MANY_METER_HELP = (
+    "How close the arm is to a singularity, where every link lies along one line.\n\n"
+    "It compares the hand's slowest direction with its fastest, for the same joint speeds, using the Jacobian. "
+    "At 0% there is a direction the hand can't move in at all.\n\n"
+    "Green is clear, amber is close (under 5%), red is very close (under 2%). The bar is full at 50%."
+)
 MANY_SINGULARITIES = (
     "Grayed out with 3+ links.\n\n"
-    "These tools judge the arm by its one elbow angle, and each angle matches one distance from the base. "
-    "That's what the zones on the plot are.\n\n"
+    "The zones and the alarm judge the arm by its one elbow angle, and each angle matches one distance from the "
+    "base. That's what the zones on the plot are.\n\n"
     "Longer arms can still be singular, but only when every link lies along one line. That depends on all the "
-    "joints together, so there is no fixed zone to draw. Smart solver still works: it watches joint speed instead."
+    "joints together, so there is no fixed zone to draw. The Singularity meter still works, and so does Smart solver."
 )
 
 
@@ -133,6 +139,11 @@ class ArmApp:
         # singularity zones, as the elbow's distance in degrees from straight (0) or fully folded (180)
         self.caution_margin = 15                        # inside this: amber band, orange path, alarm on straight-line moves
         self.danger_margin = 5                          # inside this: the meter turns red
+        # the same limits for the meter with 3+ links, as Arm.direction_ratio. A 2-link arm close to straight has
+        # about these ratios at 15 and 5 degrees
+        self.caution_ratio = 0.05
+        self.danger_ratio = 0.02
+        self.full_ratio = 0.5                           # full bar: most poses are below this
         self.view.caution_margin = None                 # zone hidden until Singularity warnings is checked
         # taught path: P1 -> P2 -> P3 ...
         self.last_target = None                         # point the hand is held on when a length changes, or None
@@ -496,8 +507,8 @@ class ArmApp:
         self.meter = tk.Canvas(meter_frame, width=90, height=10, highlightthickness=1,
                                highlightbackground="gray60", bg="white")
         self.meter.pack(side=tk.LEFT, padx=4)
-        self.add_two_link_tip(self.meter_label, METER_HELP, MANY_SINGULARITIES)
-        self.add_two_link_tip(self.meter, METER_HELP, MANY_SINGULARITIES)
+        self.add_two_link_tip(self.meter_label, METER_HELP, MANY_METER_HELP)
+        self.add_two_link_tip(self.meter, METER_HELP, MANY_METER_HELP)
         self.meter_bar = self.meter.create_rectangle(0, 0, 0, 10, width=0)
         self.meter_text = tk.StringVar(value="")
         tk.Label(meter_frame, textvariable=self.meter_text, width=4, anchor="w").pack(side=tk.LEFT)
@@ -698,7 +709,6 @@ class ArmApp:
         self.view.caution_margin = self.caution_margin if self.sing_var.get() else None
         for tip, text, many_links_text in self.two_link_tips:
             tip.text = text if two_links else many_links_text
-        self.meter_label.config(fg=self.speed_fg if two_links else "gray60")
         self.links_label.config(text=f"{len(self.arm.links)} links")
         self.update_locks()
 
@@ -718,7 +728,7 @@ class ArmApp:
         self.links_changed()
         self.link_canvas.yview_moveto(1)        # show the new link's sliders
         if len(self.arm.links) == 3:
-            self.show_status("3 links: Flip elbow, Show ghost and the singularity tools need exactly 2. Hover to see why")
+            self.show_status("3 links: Flip elbow, Show ghost and Singularity warnings need exactly 2. Hover to see why")
         else:
             self.show_status(f"Link {len(self.arm.links)} added")
 
@@ -1591,24 +1601,27 @@ class ArmApp:
 
     def update_meter(self):
         """
-        Singularity meter: bar length = elbow's margin from singular (full bar at 90 degrees),
-        green when clear, amber inside the caution zone, red when very close. Empty with 3+ links
+        Singularity meter: green when clear, amber when close to singular, red when very close.
+        2 links: the elbow's margin in degrees. 3+ links: how the hand's slowest direction compares with its fastest
         """
-        margin = self.arm.singularity_margin()
-        if margin is None:
-            self.meter.coords(self.meter_bar, 0, 0, 0, 0)
-            self.meter_text.set("n/a")
-            return
-        if margin < self.danger_margin:
+        if len(self.arm.links) == 2:
+            value, full = self.arm.singularity_margin(), 90
+            danger, caution = self.danger_margin, self.caution_margin
+            self.meter_text.set(f"{value:.0f}°")
+        else:
+            value, full = self.arm.direction_ratio(), self.full_ratio
+            danger, caution = self.danger_ratio, self.caution_ratio
+            percent = 100 * value
+            self.meter_text.set(f"{percent:.1f}%" if percent < 9.95 else f"{percent:.0f}%")
+        if value < danger:
             color = "#d62728"
-        elif margin < self.caution_margin:
+        elif value < caution:
             color = "#ff9f1c"
         else:
             color = "#2ca02c"
         width = int(self.meter.cget("width"))
-        self.meter.coords(self.meter_bar, 0, 0, max(2, width * margin / 90), 11)   # keep a sliver visible at 0
+        self.meter.coords(self.meter_bar, 0, 0, max(2, width * min(value / full, 1)), 11)   # keep a sliver visible at 0
         self.meter.itemconfig(self.meter_bar, fill=color)
-        self.meter_text.set(f"{margin:.0f}°")
 
     def refresh_path(self):
         """
